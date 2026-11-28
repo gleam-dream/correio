@@ -66,7 +66,12 @@ matches(Value, Pattern) -> re:run(Value, Pattern, [{capture, none}]) =:= match.
 %% Returns the message bytes and the Message-ID written into them.
 encode(From, To, Cc, Subject, Body, ReplyTo, Headers, Attachments) ->
     try
-        MessageId = <<"<", (unique())/binary, "@correio.invalid>">>,
+        %% RFC 5322 section 3.6.4: the right-hand side names a domain that
+        %% belongs to the generator. The author's domain does; the random
+        %% left-hand side makes the identifier unique within it.
+        {FromEmail, _} = From,
+        [_, FromDomain] = string:split(FromEmail, <<"@">>, trailing),
+        MessageId = <<"<", (unique())/binary, "@", FromDomain/binary, ">">>,
         Base = [{<<"From">>, mailbox(From)}, {<<"To">>, mailboxes(To)}]
             ++ optional_header(<<"Cc">>, Cc)
             ++ case ReplyTo of none -> []; {some, A} -> [{<<"Reply-To">>, mailbox(A)}] end
