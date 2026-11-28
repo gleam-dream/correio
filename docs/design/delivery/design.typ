@@ -21,7 +21,7 @@
       title: "Behavior rules beyond numeric bounds are unchecked",
       kind: "verify",
       since: "2026-10-17",
-    )[The message, Postmark, mailbox, and capture bounds were compared with the code. The address and MIME rules, the SMTP and Postmark exchange behavior, and the mailbox preview rules carried over from retired guides remain unchecked against the code.],
+    )[The message, Postmark, mailbox, and capture bounds and the Postmark exchange behavior were compared with the code. The address and MIME rules, the SMTP exchange behavior, and the mailbox preview rules carried over from retired guides remain unchecked against the code.],
   )
 
   #section(title: "System at a glance", lead: "A message flows from the application through one sender to a provider. Capture replaces the provider in tests.", visual: diagram(
