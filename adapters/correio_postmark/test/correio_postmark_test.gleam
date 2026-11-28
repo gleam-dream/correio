@@ -174,7 +174,15 @@ pub fn provider_refusals_and_uncertainty_are_distinct_test() {
   )
   check_response(429, "{}", delivery.Rejected(delivery.Temporary))
   check_response(500, "{\"ErrorCode\":101}", delivery.OutcomeUnknown)
-  check_response(503, "{\"ErrorCode\":100}", delivery.OutcomeUnknown)
+  // Postmark answers planned maintenance with HTTP 503 and ErrorCode 100: the
+  // API is offline, so it did not accept the message.
+  check_response(
+    503,
+    "{\"ErrorCode\":100,\"Message\":\"maintenance\"}",
+    delivery.Rejected(delivery.Temporary),
+  )
+  check_response(503, "{}", delivery.OutcomeUnknown)
+  check_response(503, "{\"ErrorCode\":406}", delivery.OutcomeUnknown)
   check_response(200, "not-json", delivery.OutcomeUnknown)
   check_response(200, "{\"ErrorCode\":0}", delivery.OutcomeUnknown)
   check_response(200, "{\"MessageID\":\"id\"}", delivery.OutcomeUnknown)

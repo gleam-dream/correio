@@ -437,6 +437,16 @@ fn response(
         _ -> delivery.OutcomeUnknown
       }
     }
+    // Postmark answers planned maintenance with HTTP 503 and ErrorCode 100.
+    // The API was offline, so the message was not accepted. Any other 503
+    // body may come from an intermediary and stays unknown.
+    503 -> {
+      let decoder = decode.field("ErrorCode", decode.int, decode.success)
+      case json.parse_bits(body, decoder) {
+        Ok(100) -> delivery.Rejected(delivery.Temporary)
+        _ -> status_outcome(status)
+      }
+    }
     _ -> status_outcome(status)
   }
 }
