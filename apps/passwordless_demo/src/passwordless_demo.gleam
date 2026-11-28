@@ -7,6 +7,7 @@ import correio/message
 import correio/passwordless as auth
 import correio_mailbox
 import gleam/dict.{type Dict}
+import gleam/erlang/process
 import gleam/http
 import gleam/http/request as http_request
 import gleam/int
@@ -35,6 +36,13 @@ pub opaque type Demo {
 }
 
 pub type Runtime(state)
+
+/// Every admitted issue request answers no sooner than this many milliseconds
+/// after it arrived, so a known account's issuance and delivery take no
+/// visibly longer than an unknown address. The floor must exceed the slowest
+/// known-account path; an application whose delivery can be slower moves
+/// issuance and delivery off the response path instead.
+pub const issue_response_floor_ms = 150
 
 pub type StartError {
   CaptureFailed
@@ -250,88 +258,105 @@ fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
   case header(request, "origin") == state.origin {
     False -> #(state, response(403, "Request refused"))
     True -> {
-      let fields = parameters(request.body)
-      let destination = field(fields, "email")
-      let mode = case field(fields, "mode") {
-        "code" -> Code
-        _ -> Link
-      }
-      let browser = random_token()
-      let #(state, origin_allowed) =
-        admit(state, "origin:" <> state.origin, 20, now)
-      let #(state, destination_allowed) =
-        admit(state, "destination:" <> destination, 3, now)
-      let neutral =
-        Response(
-          202,
-          [#("set-cookie", cookie("browser", browser)), ..security_headers()],
-          "If this account exists, an email is ready.",
-        )
-      case
-        origin_allowed
-        && destination_allowed
-        && dict.size(state.pending) < 100
-        && string.byte_size(destination) <= 320
-        && state.account.enabled
-        && state.account.email == destination
-      {
-        False -> #(state, neutral)
-        True ->
-          case
-            auth.issue(state.service, state.account.id, destination, case mode {
-              Link -> auth.MagicLink
-              Code -> auth.EmailCode(6)
-            })
-          {
-            Error(_) -> #(state, neutral)
-            Ok(challenge) -> {
-              let id = auth.challenge_id(challenge)
-              let pending =
-                Pending(
-                  state.account.id,
-                  id,
-                  destination,
-                  browser,
-                  random_token(),
-                  mode,
-                  AwaitingAnswer(None),
-                  auth.challenge_expires_at(challenge),
-                )
-              let body = case mode {
-                Link ->
-                  state.origin
-                  <> "/login?id="
-                  <> id
-                  <> "&answer="
-                  <> auth.challenge_answer(challenge)
-                Code ->
-                  "Challenge: "
-                  <> id
-                  <> "\nCode: "
-                  <> auth.challenge_answer(challenge)
-                  <> "\n"
-                  <> state.origin
-                  <> "/code?id="
-                  <> id
-              }
-              let assert Ok(from) = address.parse("login@example.com")
-              let assert Ok(to) = address.parse(destination)
-              let assert Ok(mail) =
-                message.new(from, to, "Sign in", message.Text(body))
-              case capture.send(state.capture, mail) {
-                delivery.Accepted(_) -> #(
-                  State(
-                    ..state,
-                    pending: dict.insert(state.pending, browser, pending),
-                  ),
-                  neutral,
-                )
-                _ -> #(state, neutral)
-              }
-            }
-          }
-      }
+      let reply = issue_neutrally(state, request, now)
+      wait_until(now + issue_response_floor_ms)
+      reply
     }
+  }
+}
+
+fn wait_until(deadline: Int) -> Nil {
+  case deadline - milliseconds() {
+    remaining if remaining > 0 -> process.sleep(remaining)
+    _ -> Nil
+  }
+}
+
+fn issue_neutrally(
+  state: State,
+  request: Request,
+  now: Int,
+) -> #(State, Response) {
+  let fields = parameters(request.body)
+  let destination = field(fields, "email")
+  let mode = case field(fields, "mode") {
+    "code" -> Code
+    _ -> Link
+  }
+  let browser = random_token()
+  let #(state, origin_allowed) =
+    admit(state, "origin:" <> state.origin, 20, now)
+  let #(state, destination_allowed) =
+    admit(state, "destination:" <> destination, 3, now)
+  let neutral =
+    Response(
+      202,
+      [#("set-cookie", cookie("browser", browser)), ..security_headers()],
+      "If this account exists, an email is ready.",
+    )
+  case
+    origin_allowed
+    && destination_allowed
+    && dict.size(state.pending) < 100
+    && string.byte_size(destination) <= 320
+    && state.account.enabled
+    && state.account.email == destination
+  {
+    False -> #(state, neutral)
+    True ->
+      case
+        auth.issue(state.service, state.account.id, destination, case mode {
+          Link -> auth.MagicLink
+          Code -> auth.EmailCode(6)
+        })
+      {
+        Error(_) -> #(state, neutral)
+        Ok(challenge) -> {
+          let id = auth.challenge_id(challenge)
+          let pending =
+            Pending(
+              state.account.id,
+              id,
+              destination,
+              browser,
+              random_token(),
+              mode,
+              AwaitingAnswer(None),
+              auth.challenge_expires_at(challenge),
+            )
+          let body = case mode {
+            Link ->
+              state.origin
+              <> "/login?id="
+              <> id
+              <> "&answer="
+              <> auth.challenge_answer(challenge)
+            Code ->
+              "Challenge: "
+              <> id
+              <> "\nCode: "
+              <> auth.challenge_answer(challenge)
+              <> "\n"
+              <> state.origin
+              <> "/code?id="
+              <> id
+          }
+          let assert Ok(from) = address.parse("login@example.com")
+          let assert Ok(to) = address.parse(destination)
+          let assert Ok(mail) =
+            message.new(from, to, "Sign in", message.Text(body))
+          case capture.send(state.capture, mail) {
+            delivery.Accepted(_) -> #(
+              State(
+                ..state,
+                pending: dict.insert(state.pending, browser, pending),
+              ),
+              neutral,
+            )
+            _ -> #(state, neutral)
+          }
+        }
+      }
   }
 }
 

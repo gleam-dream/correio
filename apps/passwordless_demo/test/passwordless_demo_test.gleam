@@ -215,6 +215,26 @@ pub fn http_unknown_account_and_admission_are_neutral_test() {
   stop(fixture)
 }
 
+/// Status, body and cookie alone do not hide account existence: an unknown
+/// address that returned at once would be told apart by its response time.
+pub fn http_issue_timing_does_not_reveal_the_account_test() {
+  let fixture = start()
+  let app = fixture.demo
+  let elapsed = fn(email) {
+    let started = now_ms()
+    post(app, "/issue", "", "email=" <> email).status |> should.equal(202)
+    now_ms() - started
+  }
+  { elapsed("alice@example.com") >= demo.issue_response_floor_ms }
+  |> should.be_true
+  { elapsed("nobody@example.com") >= demo.issue_response_floor_ms }
+  |> should.be_true
+  stop(fixture)
+}
+
+@external(erlang, "correio_demo_test_ffi", "now_ms")
+fn now_ms() -> Int
+
 pub fn http_session_publication_recovers_without_second_verification_test() {
   let fixture = start()
   let app = fixture.demo
