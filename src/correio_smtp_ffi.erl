@@ -1,5 +1,5 @@
 -module(correio_smtp_ffi).
--export([submit/10, valid_host/1, valid_client_name/1, valid_roots/1]).
+-export([submit/10, valid_host/1, valid_roots/1]).
 
 valid_host(Host) -> byte_size(Host) > 0 andalso byte_size(Host) =< 253 andalso
     case inet:parse_address(binary_to_list(Host)) of
@@ -8,82 +8,6 @@ valid_host(Host) -> byte_size(Host) > 0 andalso byte_size(Host) =< 253 andalso
             re:run(Label, <<"\\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\z">>, [{capture,none}]) =:= match
         end,binary:split(Host,<<".">>,[global]))
     end.
-%% RFC 5321 section 4.1.1.1: EHLO names the client by a Domain or an
-%% address-literal. Section 4.1.2 defines Domain and section 4.1.3 the IPv4
-%% and IPv6 literals; no other General-address-literal tag is standardized.
-%% Section 4.5.3.1.2 bounds a domain to 255 octets.
-valid_client_name(<<"[IPv6:", Rest/binary>>) ->
-    case binary:split(Rest, <<"]">>) of
-        [Address, <<>>] -> ipv6_literal(Address);
-        _ -> false
-    end;
-valid_client_name(<<"[", Rest/binary>>) ->
-    case binary:split(Rest, <<"]">>) of
-        [Address, <<>>] -> ipv4_literal(Address);
-        _ -> false
-    end;
-valid_client_name(Name) ->
-    byte_size(Name) > 0 andalso byte_size(Name) =< 255
-        andalso not ipv4_literal(Name)
-        andalso lists:all(fun sub_domain/1, binary:split(Name, <<".">>, [global])).
-
-sub_domain(Label) ->
-    byte_size(Label) =< 63 andalso
-        re:run(Label, <<"\\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\z">>, [{capture,none}]) =:= match.
-
-ipv4_literal(Address) ->
-    case binary:split(Address, <<".">>, [global]) of
-        Parts when length(Parts) =:= 4 -> lists:all(fun snum/1, Parts);
-        _ -> false
-    end.
-
-snum(Part) ->
-    byte_size(Part) >= 1 andalso byte_size(Part) =< 3
-        andalso lists:all(fun(C) -> C >= $0 andalso C =< $9 end, binary_to_list(Part))
-        andalso binary_to_integer(Part) =< 255.
-
-%% IPv6-full, IPv6-comp, IPv6v4-full, and IPv6v4-comp.
-ipv6_literal(Address) ->
-    case binary:split(Address, <<"::">>) of
-        [Whole] ->
-            case groups(Whole) of
-                {ok, 8, false} -> true;
-                {ok, 7, true} -> true;
-                _ -> false
-            end;
-        [Left, Right] ->
-            case {groups(Left), groups(Right)} of
-                {{ok, L, false}, {ok, R, V4}} -> L + R =< 6 + logical(V4);
-                _ -> false
-            end
-    end.
-
-%% Counts hex groups; a trailing IPv4 literal counts as one more group.
-groups(<<>>) -> {ok, 0, false};
-groups(Part) ->
-    Pieces = binary:split(Part, <<":">>, [global]),
-    {Hex, Last} = lists:split(length(Pieces) - 1, Pieces),
-    case lists:all(fun hex/1, Hex) of
-        false -> error;
-        true ->
-            case hex(hd(Last)) of
-                true -> {ok, length(Pieces), false};
-                false ->
-                    case ipv4_literal(hd(Last)) of
-                        true -> {ok, length(Pieces), true};
-                        false -> error
-                    end
-            end
-    end.
-
-logical(true) -> -1;
-logical(false) -> 0.
-
-hex(Group) ->
-    byte_size(Group) >= 1 andalso byte_size(Group) =< 4
-        andalso lists:all(fun(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f)
-                                    orelse (C >= $A andalso C =< $F) end, binary_to_list(Group)).
-
 valid_roots(Pem) ->
     try byte_size(Pem) =< 1048576 andalso roots(Pem) =/= [] catch _:_ -> false end.
 roots(Pem) ->

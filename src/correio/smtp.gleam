@@ -13,6 +13,7 @@ import correio/address
 import correio/delivery.{type Outcome}
 import correio/message.{type Limits, type Message}
 import correio/mime
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -226,8 +227,120 @@ fn submit(
 @external(erlang, "correio_smtp_ffi", "valid_host")
 fn valid_host(value: String) -> Bool
 
-@external(erlang, "correio_smtp_ffi", "valid_client_name")
-fn valid_client_name(value: String) -> Bool
+/// RFC 5321 section 4.1.1.1: EHLO names the client by a Domain or an
+/// address-literal. Section 4.1.2 defines Domain and section 4.1.3 the IPv4
+/// and IPv6 literals; no other General-address-literal tag is standardized.
+/// The tag is an ABNF string, so it matches case-insensitively (RFC 5234
+/// section 2.3). Section 4.5.3.1.2 bounds a domain to 255 octets.
+fn valid_client_name(name: String) -> Bool {
+  case string.starts_with(name, "["), string.ends_with(name, "]") {
+    True, True -> {
+      let inner = string.drop_start(name, 1) |> string.drop_end(1)
+      case string.split_once(inner, ":") {
+        Ok(#(tag, address)) ->
+          string.lowercase(tag) == "ipv6" && ipv6_literal(address)
+        Error(Nil) -> ipv4_literal(inner)
+      }
+    }
+    _, _ -> {
+      let size = string.byte_size(name)
+      size > 0
+      && size <= 255
+      && !ipv4_literal(name)
+      && list.all(string.split(name, "."), sub_domain)
+    }
+  }
+}
+
+fn sub_domain(label: String) -> Bool {
+  let characters = string.to_graphemes(label)
+  case characters, list.last(characters) {
+    [first, ..], Ok(last) ->
+      string.byte_size(label) <= 63
+      && alphanumeric(first)
+      && alphanumeric(last)
+      && list.all(characters, fn(c) { c == "-" || alphanumeric(c) })
+    _, _ -> False
+  }
+}
+
+fn alphanumeric(character: String) -> Bool {
+  string.contains(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    character,
+  )
+  || digit(character)
+}
+
+fn digit(character: String) -> Bool {
+  string.contains("0123456789", character)
+}
+
+fn ipv4_literal(address: String) -> Bool {
+  case string.split(address, ".") {
+    [_, _, _, _] as parts -> list.all(parts, snum)
+    _ -> False
+  }
+}
+
+fn snum(part: String) -> Bool {
+  let digits = string.to_graphemes(part)
+  let count = list.length(digits)
+  count >= 1
+  && count <= 3
+  && list.all(digits, digit)
+  && case int.parse(part) {
+    Ok(value) -> value <= 255
+    Error(Nil) -> False
+  }
+}
+
+/// IPv6-full, IPv6-comp, IPv6v4-full, and IPv6v4-comp.
+fn ipv6_literal(address: String) -> Bool {
+  case string.split_once(address, "::") {
+    Error(Nil) ->
+      case groups(address) {
+        Ok(#(8, False)) | Ok(#(7, True)) -> True
+        _ -> False
+      }
+    Ok(#(left, right)) ->
+      case groups(left), groups(right) {
+        Ok(#(l, False)), Ok(#(r, False)) -> l + r <= 6
+        Ok(#(l, False)), Ok(#(r, True)) -> l + r <= 5
+        _, _ -> False
+      }
+  }
+}
+
+/// Counts hex groups; a trailing IPv4 literal counts as one more group and is
+/// reported as `True`.
+fn groups(part: String) -> Result(#(Int, Bool), Nil) {
+  case part {
+    "" -> Ok(#(0, False))
+    _ -> {
+      let pieces = string.split(part, ":")
+      let count = list.length(pieces)
+      let #(leading, last) = list.split(pieces, count - 1)
+      case list.all(leading, hex), last {
+        True, [final] ->
+          case hex(final), ipv4_literal(final) {
+            True, _ -> Ok(#(count, False))
+            False, True -> Ok(#(count, True))
+            False, False -> Error(Nil)
+          }
+        _, _ -> Error(Nil)
+      }
+    }
+  }
+}
+
+fn hex(group: String) -> Bool {
+  let characters = string.to_graphemes(group)
+  let count = list.length(characters)
+  count >= 1
+  && count <= 4
+  && list.all(characters, fn(c) { string.contains("0123456789abcdefABCDEF", c) })
+}
 
 @external(erlang, "correio_smtp_ffi", "valid_roots")
 fn valid_roots(value: BitArray) -> Bool

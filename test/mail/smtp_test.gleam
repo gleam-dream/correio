@@ -238,6 +238,8 @@ pub fn client_name_must_be_a_domain_or_address_literal_test() {
     "mail.example.com", "localhost", "a-b.example", "x1", "[192.0.2.1]",
     "[0.0.0.0]", "[IPv6:2001:db8::1]", "[IPv6:::1]",
     "[IPv6:2001:db8:0:0:0:0:0:1]", "[IPv6:::ffff:192.0.2.1]",
+    // RFC 5234 section 2.3: the ABNF string "IPv6:" is case-insensitive.
+    "[ipv6:::1]", "[IpV6:2001:DB8::1]",
   ]
   |> list.each(fn(name) {
     smtp.starttls("smtp.example.com", 587, name) |> should.be_ok
@@ -257,7 +259,11 @@ pub fn client_name_must_be_a_domain_or_address_literal_test() {
     "192.0.2.1]",
     "[IPv6:2001:db8::g]",
     "[IPv6:192.0.2.1]",
-    "[ipv6:::1]",
+    "[IPv6:1:2:3:4:5:6:7:8:9]",
+    "[IPv6:1::2::3]",
+    "[IPv6:1:2:3:4:5:6:7::8]",
+    "[IPv6:::ffff:192.0.2]",
+    "[IPv6:12345::1]",
     "[x-tag:anything]",
     "[]",
     "client.example\r\nRCPT TO:<x@example.com>",
