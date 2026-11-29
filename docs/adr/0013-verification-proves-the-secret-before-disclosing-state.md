@@ -23,7 +23,9 @@ wrong answer was recorded keeps its `WrongAnswer`, whatever it presents later
 and whatever state the challenge has reached since, because command
 identifiers are idempotency keys and a retry repeats a recorded outcome. A
 wrong answer on a settled challenge records nothing, so the same command with
-the right verifier later learns the real refusal.
+the right verifier later learns the real refusal, or, when that command
+consumed the challenge and retention has not ended, receives its original
+receipt.
 
 A live challenge keeps its rules: a wrong answer spends an attempt, a right
 answer consumes the challenge, and an exhausted challenge refuses as
