@@ -224,9 +224,10 @@ pub fn captured_messages(
   capture.messages(demo.capture)
 }
 
-/// The number of admitted issue requests whose worker has not finished. Zero
-/// means every admitted request has been checked, issued, and delivered or
-/// refused.
+/// The number of issue workers still running. Zero means no worker is
+/// running; it does not mean every admitted request was handled, because a
+/// worker that failed to start, a failed issuance, and an uncertain delivery
+/// all leave zero behind.
 pub fn issue_workers(demo: Demo) -> Int {
   factory.count_children(demo.issuers)
 }
