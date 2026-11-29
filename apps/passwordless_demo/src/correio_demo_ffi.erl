@@ -1,9 +1,10 @@
 -module(correio_demo_ffi).
 -behaviour(gen_server).
--export([start/2, call/2, stop/1, random_token/0, milliseconds/0]).
+-export([start/2, call/2, stop/1, random_token/0, milliseconds/0, monotonic_milliseconds/0]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 random_token() -> base64:encode(crypto:strong_rand_bytes(32), #{mode => urlsafe, padding => false}).
 milliseconds() -> erlang:system_time(millisecond).
+monotonic_milliseconds() -> erlang:monotonic_time(millisecond).
 start(Initial, Handler) ->
   case gen_tcp:listen(0, [binary, {active, false}, {packet, http_bin}, {packet_size, 8192}, {reuseaddr, true}, {ip, {127,0,0,1}}, {backlog, 32}]) of
     {error, _} -> {error, nil};

@@ -232,6 +232,7 @@ fn mailbox_response(
 }
 
 fn handle_application(state: State, request: Request) -> #(State, Response) {
+  let arrived = monotonic_milliseconds()
   let now = milliseconds()
   let state = prune(state, now)
   let path =
@@ -244,7 +245,7 @@ fn handle_application(state: State, request: Request) -> #(State, Response) {
         "<form method=post action=/issue><input name=email><button>Email sign-in link</button></form>",
       ),
     )
-    "POST", "/issue" -> issue(state, request, now)
+    "POST", "/issue" -> issue(state, request, now, arrived)
     "GET", "/login" -> landing(state, request)
     "GET", "/confirm" -> confirm_page(state, request)
     "GET", "/code" -> code_page(state, request)
@@ -254,19 +255,26 @@ fn handle_application(state: State, request: Request) -> #(State, Response) {
   }
 }
 
-fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
+/// `arrived` is monotonic time, so a wall-clock correction during the request
+/// neither skips nor stretches the floor.
+fn issue(
+  state: State,
+  request: Request,
+  now: Int,
+  arrived: Int,
+) -> #(State, Response) {
   case header(request, "origin") == state.origin {
     False -> #(state, response(403, "Request refused"))
     True -> {
       let reply = issue_neutrally(state, request, now)
-      wait_until(now + issue_response_floor_ms)
+      wait_until(arrived + issue_response_floor_ms)
       reply
     }
   }
 }
 
 fn wait_until(deadline: Int) -> Nil {
-  case deadline - milliseconds() {
+  case deadline - monotonic_milliseconds() {
     remaining if remaining > 0 -> process.sleep(remaining)
     _ -> Nil
   }
@@ -698,6 +706,9 @@ fn random_token() -> String
 
 @external(erlang, "correio_demo_ffi", "milliseconds")
 fn milliseconds() -> Int
+
+@external(erlang, "correio_demo_ffi", "monotonic_milliseconds")
+fn monotonic_milliseconds() -> Int
 
 @external(erlang, "correio_demo_ffi", "start")
 fn start_runtime(
