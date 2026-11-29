@@ -54,7 +54,7 @@ type IssueJob {
   IssueJob(
     owner: Owner,
     service: auth.Service(AccountId),
-    capture: capture.Capture,
+    send: delivery.Sender,
     origin: String,
     destination: String,
     mode: Mode,
@@ -117,7 +117,7 @@ type State {
   State(
     service: auth.Service(AccountId),
     issuers: factory.Supervisor(IssueJob, process.Subject(Run)),
-    capture: capture.Capture,
+    send: delivery.Sender,
     mailbox: Option(correio_mailbox.Mailbox),
     origin: String,
     account: Account,
@@ -130,19 +130,29 @@ type State {
 }
 
 pub fn start(service: auth.Service(AccountId)) -> Result(Demo, StartError) {
-  start_configured(service, False)
+  start_configured(service, False, fn(send) { send })
+}
+
+/// Wraps the capture-backed sender, for example to fault or observe delivery
+/// in tests. The capture still receives whatever the wrapper passes on.
+pub fn start_with_sender(
+  service: auth.Service(AccountId),
+  wrap: fn(delivery.Sender) -> delivery.Sender,
+) -> Result(Demo, StartError) {
+  start_configured(service, False, wrap)
 }
 
 /// Explicit local-development option: expose captured messages at /dev/mailbox.
 pub fn start_with_mailbox(
   service: auth.Service(AccountId),
 ) -> Result(Demo, StartError) {
-  start_configured(service, True)
+  start_configured(service, True, fn(send) { send })
 }
 
 fn start_configured(
   service: auth.Service(AccountId),
   expose_mailbox: Bool,
+  wrap: fn(delivery.Sender) -> delivery.Sender,
 ) -> Result(Demo, StartError) {
   use mail <- result.try(
     capture.start(100) |> result.map_error(fn(_) { CaptureFailed }),
@@ -171,7 +181,7 @@ fn start_configured(
         State(
           service,
           issuers,
-          mail,
+          wrap(capture.sender(mail)),
           mailbox,
           "http://127.0.0.1:" <> int.to_string(port),
           Account(AccountId(7), "alice@example.com", True),
@@ -321,7 +331,7 @@ fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
             IssueJob(
               owner(),
               state.service,
-              state.capture,
+              state.send,
               state.origin,
               destination,
               mode,
@@ -375,28 +385,44 @@ fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
     Link -> auth.MagicLink
     Code -> auth.EmailCode(6)
   }
-  case auth.issue(job.service, account, job.destination, method) {
-    Error(_) -> log_warning("demo: challenge issuance failed")
-    Ok(challenge) -> {
-      let id = auth.challenge_id(challenge)
-      let pending =
-        Pending(
-          account,
-          id,
-          job.destination,
-          job.browser,
-          random_token(),
-          job.mode,
-          AwaitingAnswer(None),
-          auth.challenge_expires_at(challenge),
-        )
-      // The pending state exists before the mail does, so a link opened as
-      // soon as it arrives finds it.
-      case owner_call(job.owner, fn(state) { record(state, pending) }) {
-        Ok(True) -> send(job, challenge)
-        _ -> log_warning("demo: pending sign-ins are full; no mail was sent")
+  // An address the mail cannot carry ends here, before any challenge or
+  // pending flow exists.
+  case address.parse(job.destination) {
+    Error(_) -> log_warning("demo: the account's address cannot receive mail")
+    Ok(to) ->
+      case auth.issue(job.service, account, job.destination, method) {
+        Error(_) -> log_warning("demo: challenge issuance failed")
+        Ok(challenge) ->
+          case sign_in_mail(job, to, challenge) {
+            Error(_) -> log_warning("demo: the sign-in mail could not be built")
+            Ok(mail) -> record_and_send(job, account, challenge, mail)
+          }
       }
-    }
+  }
+}
+
+fn record_and_send(
+  job: IssueJob,
+  account: AccountId,
+  challenge: auth.Challenge(AccountId),
+  mail: message.Message,
+) -> Nil {
+  let pending =
+    Pending(
+      account,
+      auth.challenge_id(challenge),
+      job.destination,
+      job.browser,
+      random_token(),
+      job.mode,
+      AwaitingAnswer(None),
+      auth.challenge_expires_at(challenge),
+    )
+  // The pending state exists before the mail does, so a link opened as soon
+  // as it arrives finds it.
+  case owner_call(job.owner, fn(state) { record(state, pending) }) {
+    Ok(True) -> send(job, mail)
+    _ -> log_warning("demo: pending sign-ins are full; no mail was sent")
   }
 }
 
@@ -413,7 +439,11 @@ fn record(state: State, pending: Pending) -> #(State, Bool) {
   }
 }
 
-fn send(job: IssueJob, challenge: auth.Challenge(AccountId)) -> Nil {
+fn sign_in_mail(
+  job: IssueJob,
+  to: address.Address,
+  challenge: auth.Challenge(AccountId),
+) -> Result(message.Message, Nil) {
   let id = auth.challenge_id(challenge)
   let body = case job.mode {
     Link ->
@@ -433,21 +463,34 @@ fn send(job: IssueJob, challenge: auth.Challenge(AccountId)) -> Nil {
       <> id
   }
   let assert Ok(from) = address.parse("login@example.com")
-  let assert Ok(to) = address.parse(job.destination)
-  let assert Ok(mail) = message.new(from, to, "Sign in", message.Text(body))
-  case capture.send(job.capture, mail) {
+  message.new(from, to, "Sign in", message.Text(body))
+  |> result.replace_error(Nil)
+}
+
+/// Each outcome is handled on its own and nothing is resent. An unknown
+/// outcome may have delivered the link, so its pending flow stays.
+fn send(job: IssueJob, mail: message.Message) -> Nil {
+  case job.send(mail) {
     delivery.Accepted(_) -> Nil
-    _ -> {
-      let _ =
-        owner_call(job.owner, fn(state) {
-          #(
-            State(..state, pending: dict.delete(state.pending, job.browser)),
-            Nil,
-          )
-        })
-      log_warning("demo: sign-in mail was not delivered")
+    delivery.OutcomeUnknown ->
+      log_warning("demo: sign-in mail delivery is uncertain; it is not resent")
+    delivery.NotSent(_) -> {
+      forget(job)
+      log_warning("demo: sign-in mail was not sent")
+    }
+    delivery.Rejected(_) -> {
+      forget(job)
+      log_warning("demo: sign-in mail was rejected")
     }
   }
+}
+
+fn forget(job: IssueJob) -> Nil {
+  let _ =
+    owner_call(job.owner, fn(state) {
+      #(State(..state, pending: dict.delete(state.pending, job.browser)), Nil)
+    })
+  Nil
 }
 
 fn landing(state: State, request: Request) -> #(State, Response) {

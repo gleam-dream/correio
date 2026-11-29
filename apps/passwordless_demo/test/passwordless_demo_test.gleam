@@ -52,6 +52,26 @@ fn start_configured(
     store.Store(identity.AccountId),
   expose_mailbox: Bool,
 ) -> Fixture {
+  start_launched(decorate, fn(service) {
+    case expose_mailbox {
+      True -> demo.start_with_mailbox(service)
+      False -> demo.start(service)
+    }
+  })
+}
+
+fn start_with_sender(wrap: fn(delivery.Sender) -> delivery.Sender) -> Fixture {
+  start_launched(fn(store) { store }, fn(service) {
+    demo.start_with_sender(service, wrap)
+  })
+}
+
+fn start_launched(
+  decorate: fn(store.Store(identity.AccountId)) ->
+    store.Store(identity.AccountId),
+  launch: fn(auth.Service(identity.AccountId)) ->
+    Result(demo.Demo, demo.StartError),
+) -> Fixture {
   let name = process.new_name("correio_browser_demo")
   let assert Ok(config) = pog.url_config(name, database_url())
   let assert Ok(pool) = config |> pog.pool_size(4) |> pog.start
@@ -72,10 +92,7 @@ fn start_configured(
       key,
     )
   let assert Ok(service) = auth.with_policy(service, 120_000, 3, 3_600_000)
-  let assert Ok(app) = case expose_mailbox {
-    True -> demo.start_with_mailbox(service)
-    False -> demo.start(service)
-  }
+  let assert Ok(app) = launch(service)
   Fixture(app, pool.pid, pool.data, service)
 }
 
@@ -271,6 +288,49 @@ pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
       "alice@example.com",
       answer,
     )
+  stop(fixture)
+}
+
+/// An account whose stored address cannot be parsed gets no challenge mail
+/// and leaves no pending browser flow behind.
+pub fn http_unparsable_destination_leaves_no_pending_flow_test() {
+  let fixture = start()
+  let app = fixture.demo
+  demo.set_account(app, "not-an-address", True) |> should.equal(Ok(Nil))
+  let issued = post(app, "/issue", "", "email=not-an-address")
+  issued.status |> should.equal(202)
+  process.sleep(300)
+  get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
+  let assert Ok([]) = demo.captured_messages(app)
+  stop(fixture)
+}
+
+/// A delivery whose outcome is unknown may have reached the mailbox: its
+/// pending flow stays so the link works, and the mail is never sent again. A
+/// definite failure removes the pending flow.
+pub fn http_uncertain_delivery_keeps_the_pending_flow_test() {
+  let fixture =
+    start_with_sender(fn(inner) {
+      fn(mail) {
+        let _ = inner(mail)
+        delivery.OutcomeUnknown
+      }
+    })
+  let app = fixture.demo
+  let #(browser, target) = link(app)
+  get(app, target, browser).status |> should.equal(303)
+  process.sleep(100)
+  let assert Ok([_]) = demo.captured_messages(app)
+  stop(fixture)
+
+  let fixture =
+    start_with_sender(fn(_inner) {
+      fn(_mail) { delivery.NotSent(delivery.CaptureUnavailable) }
+    })
+  let app = fixture.demo
+  let issued = post(fixture.demo, "/issue", "", "email=alice@example.com")
+  process.sleep(300)
+  get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
   stop(fixture)
 }
 
