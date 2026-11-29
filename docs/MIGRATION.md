@@ -2,7 +2,7 @@
 
 Correio 0.2.0 is a breaking release. The adapters `correio_postgres`, `correio_postmark`, and `correio_mailbox` are released next and build on this core version, so their migration is part of this guide.
 
-This guide lists the changes in the order of how many applications they affect. If you only use `smtp`, `capture`, and `passwordless` with the PostgreSQL store, read sections 2, 3, and 5.
+This guide lists the changes in the order of how many applications they affect. If you only use `smtp`, `capture`, and `passwordless` with the PostgreSQL store, read sections 2, 3, 5, and 6.
 
 ## 1. The memory store runs only under your supervisor
 
@@ -163,7 +163,17 @@ Affects applications that use `correio_postgres`.
 2. Treat `IncompatibleData` as a deployment fault: run `migrate`, or fix the schema or stored data.
 3. Keep your handling of `IssueUnknown`, `VerifyUnknown`, and `RevokeUnknown`. They remain for a failed begin, commit, or rollback, a lost reply to `cleanup` or `migrate`, and a driver exception.
 
-## 6. Recovery handles are bound to a store incarnation
+## 6. A wrong answer never reveals a challenge's state
+
+Affects applications that use `passwordless.verify` and show a different page for a used, revoked, or expired challenge.
+
+**What changed.** Verification checks the answer before it looks at the challenge. A wrong answer to a challenge that is consumed, revoked, expired, or past retention returns `Refused(WrongAnswer)` and changes nothing. Before, it returned `Consumed`, `Revoked`, or `Expired`, and a wrong answer that retried the consuming command returned `BindingMismatch`. The right answer still gets the real refusal, and a retry of the consuming command still gets its receipt.
+
+**Why.** A challenge identifier is not a secret. Anyone holding one could learn whether, and so roughly when, someone signed in with it. See [ADR 0013](https://github.com/gleam-dream/correio/blob/main/docs/adr/0013-verification-proves-the-secret-before-disclosing-state.md).
+
+**What to do.** Keep the "link already used" and "link expired" pages for `Consumed` and `Expired`; only a caller with the right answer reaches them now. Expect `WrongAnswer` in tests that verify a settled challenge with a wrong answer. A custom store that calls `store.verify_row` needs no change.
+
+## 7. Recovery handles are bound to a store incarnation
 
 Affects applications that keep an `IssueUnknown` handle across a memory store restart.
 
@@ -173,7 +183,7 @@ Affects applications that keep an `IssueUnknown` handle across a memory store re
 
 **What to do.** Treat `IssueExpired` from `recover_issue` as the end of that operation and issue a new challenge if the user still needs one. The PostgreSQL store keeps its rows across restarts and has one incarnation, so its handles remain recoverable.
 
-## 7. Rendering and text encoding
+## 8. Rendering and text encoding
 
 Affects code that calls `correio/mime` directly, and anything that compares raw message bytes.
 
@@ -201,7 +211,7 @@ let message_id = rendered.message_id
 
 Applications that only send through `smtp`, `capture`, or an adapter need no change. Update tests that assert the exact bytes or the base64 form of an ASCII message.
 
-## 8. Custom store authors
+## 9. Custom store authors
 
 Affects code that implements `correio/passwordless/store.Store`. Applications that only use `passwordless` are unaffected.
 
@@ -226,5 +236,6 @@ The reasons are in [ADR 0012](https://github.com/gleam-dream/correio/blob/main/d
 - [ ] With `correio_postmark` 0.3, raise `http_gun` to `>= 0.4.0 and < 0.5.0` (section 2).
 - [ ] Handle `NotSent(AuthenticationFailed)` from Postmark (section 4).
 - [ ] Stop expecting recovery handles for definite PostgreSQL failures (section 5).
-- [ ] Treat `IssueExpired` from `recover_issue` as final (section 6).
-- [ ] Update `mime.render` callers and byte-exact test assertions (section 7).
+- [ ] Expect `WrongAnswer` for a wrong answer to a settled challenge (section 6).
+- [ ] Treat `IssueExpired` from `recover_issue` as final (section 7).
+- [ ] Update `mime.render` callers and byte-exact test assertions (section 8).

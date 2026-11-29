@@ -84,6 +84,12 @@ pub fn run() -> Nil {
     passwordless.verify(auth, id, "alice@example.com", answer),
     store.Consumed,
   )
+  // Only the right answer learns that: a wrong one reveals nothing about the
+  // challenge's state.
+  assert_refused(
+    passwordless.verify(auth, id, "alice@example.com", "00000000"),
+    store.WrongAnswer,
+  )
 
   // A magic link can be revoked before it is used.
   let assert Ok(link) =
