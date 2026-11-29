@@ -131,6 +131,23 @@ fn get(app: demo.Demo, target: String, cookie: String) -> demo.Response {
   request(demo.port(app), "GET", target, [#("cookie", cookie)], "")
 }
 
+/// Waits until every admitted issue request's worker has finished, so a test
+/// can check what did not happen.
+fn await_issue_workers(app: demo.Demo) -> Nil {
+  await_issue_workers_until(app, now_ms() + 5000)
+}
+
+fn await_issue_workers_until(app: demo.Demo, deadline: Int) -> Nil {
+  case demo.issue_workers(app) {
+    0 -> Nil
+    _ -> {
+      { now_ms() < deadline } |> should.be_true
+      process.sleep(10)
+      await_issue_workers_until(app, deadline)
+    }
+  }
+}
+
 /// Issuance and delivery run after the reply, so a test waits for the mail.
 fn await_mails(app: demo.Demo, count: Int) -> List(message.Message) {
   await_mails_until(app, count, now_ms() + 5000)
@@ -250,7 +267,7 @@ pub fn http_unknown_account_and_admission_are_neutral_test() {
   })
   list.length(await_mails(app, 3)) |> should.equal(3)
   // Admission refused the rest before any work started.
-  process.sleep(100)
+  await_issue_workers(app)
   let assert Ok(mails) = demo.captured_messages(app)
   list.length(mails) |> should.equal(3)
   stop(fixture)
@@ -299,7 +316,7 @@ pub fn http_unparsable_destination_leaves_no_pending_flow_test() {
   demo.set_account(app, "not-an-address", True) |> should.equal(Ok(Nil))
   let issued = post(app, "/issue", "", "email=not-an-address")
   issued.status |> should.equal(202)
-  process.sleep(300)
+  await_issue_workers(app)
   get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
   let assert Ok([]) = demo.captured_messages(app)
   stop(fixture)
@@ -319,17 +336,22 @@ pub fn http_uncertain_delivery_keeps_the_pending_flow_test() {
   let app = fixture.demo
   let #(browser, target) = link(app)
   get(app, target, browser).status |> should.equal(303)
-  process.sleep(100)
+  await_issue_workers(app)
   let assert Ok([_]) = demo.captured_messages(app)
   stop(fixture)
 
+  let attempted = process.new_subject()
   let fixture =
     start_with_sender(fn(_inner) {
-      fn(_mail) { delivery.NotSent(delivery.CaptureUnavailable) }
+      fn(_mail) {
+        process.send(attempted, Nil)
+        delivery.NotSent(delivery.CaptureUnavailable)
+      }
     })
   let app = fixture.demo
   let issued = post(fixture.demo, "/issue", "", "email=alice@example.com")
-  process.sleep(300)
+  process.receive(attempted, 5000) |> should.equal(Ok(Nil))
+  await_issue_workers(app)
   get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
   stop(fixture)
 }

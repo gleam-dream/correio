@@ -37,7 +37,8 @@ pub type Response {
 pub opaque type Demo {
   Demo(
     runtime: Runtime(State),
-    issuers: process.Pid,
+    issuers_pid: process.Pid,
+    issuers: factory.Supervisor(IssueJob, process.Subject(Run)),
     capture: capture.Capture,
     port: Int,
   )
@@ -195,7 +196,7 @@ fn start_configured(
       handle,
     )
   {
-    Ok(#(runtime, port)) -> Ok(Demo(runtime, issuers_pid, mail, port))
+    Ok(#(runtime, port)) -> Ok(Demo(runtime, issuers_pid, issuers, mail, port))
     Error(_) -> {
       stop_supervisor(issuers_pid)
       let _ = capture.stop(mail)
@@ -223,6 +224,13 @@ pub fn captured_messages(
   capture.messages(demo.capture)
 }
 
+/// The number of admitted issue requests whose worker has not finished. Zero
+/// means every admitted request has been checked, issued, and delivered or
+/// refused.
+pub fn issue_workers(demo: Demo) -> Int {
+  factory.count_children(demo.issuers)
+}
+
 pub fn fail_next_publication(demo: Demo) -> Result(Nil, Nil) {
   runtime_call(demo.runtime, fn(state) {
     #(State(..state, fail_publication: True), Nil)
@@ -243,7 +251,7 @@ pub fn stop(demo: Demo) -> Result(Nil, StopError) {
   use _ <- result.try(
     stop_runtime(demo.runtime) |> result.map_error(fn(_) { RuntimeStopFailed }),
   )
-  stop_supervisor(demo.issuers)
+  stop_supervisor(demo.issuers_pid)
   capture.stop(demo.capture) |> result.map_error(fn(_) { CaptureStopFailed })
 }
 
