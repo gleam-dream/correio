@@ -21,7 +21,9 @@ pub fn send_welcome() -> delivery.Outcome {
       "Welcome",
       message.Alternative("Welcome aboard.", "<p>Welcome aboard.</p>"),
     )
-  let assert Ok(transport) = smtp.starttls("smtp.example.com", 587)
+  // EHLO names this host; there is no default client name.
+  let assert Ok(transport) =
+    smtp.starttls("smtp.example.com", 587, "app.example.com")
   smtp.send(transport, mail)
 }
 

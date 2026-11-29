@@ -631,3 +631,69 @@ fn stop_supervisor(supervisor: Pid) -> Nil
 
 @external(erlang, "correio_auth_test_ffi", "await_restart")
 fn await_restart(name: Name(message), failed: Pid) -> Result(Pid, Nil)
+
+fn settled_row(status: store.Status, expires_at: Int) -> store.Row(Int) {
+  store.Row(
+    id: "challenge",
+    subject: 1,
+    scope: "app",
+    purpose: "login",
+    destination: email,
+    verifier: "right-verifier",
+    expires_at: expires_at,
+    retain_until: 2000,
+    attempts: 3,
+    status: status,
+    failed_commands: [],
+  )
+}
+
+fn verify_command(command: String, verifier: String) -> store.Verify {
+  store.Verify("challenge", command, "app", "login", email, verifier)
+}
+
+/// Nothing about a challenge is disclosed without proof of its secret: every
+/// settled row answers a wrong verifier as a wrong answer and records nothing.
+pub fn settled_challenge_hides_its_state_from_a_wrong_answer_test() {
+  let rows = [
+    #(settled_row(store.Spent("first", 1001), 1010), 1500),
+    #(settled_row(store.Spent("first", 1001), 1010), 2000),
+    #(settled_row(store.TimedOut, 1010), 1500),
+    #(settled_row(store.Withdrawn, 1010), 1500),
+    #(settled_row(store.Active, 1010), 1500),
+    #(settled_row(store.Active, 1010), 2000),
+  ]
+  list.each(rows, fn(case_) {
+    let #(row, now) = case_
+    list.each(["first", "second"], fn(command) {
+      store.verify_row(row, verify_command(command, "wrong-verifier"), now)
+      |> should.equal(#(row, Error(store.WrongAnswer)))
+    })
+  })
+}
+
+pub fn settled_challenge_discloses_its_state_to_the_right_answer_test() {
+  let spent = settled_row(store.Spent("first", 1001), 1010)
+  let right = fn(command) { verify_command(command, "right-verifier") }
+  store.verify_row(spent, right("first"), 1500)
+  |> should.equal(#(spent, Ok(store.Receipt(spent, 1001))))
+  store.verify_row(spent, right("second"), 1500)
+  |> should.equal(#(spent, Error(store.Consumed)))
+  store.verify_row(spent, right("first"), 2000)
+  |> should.equal(#(
+    store.Row(..spent, status: store.TimedOut),
+    Error(store.Expired),
+  ))
+  let timed_out = settled_row(store.TimedOut, 1010)
+  store.verify_row(timed_out, right("first"), 1500)
+  |> should.equal(#(timed_out, Error(store.Expired)))
+  let withdrawn = settled_row(store.Withdrawn, 1010)
+  store.verify_row(withdrawn, right("first"), 1500)
+  |> should.equal(#(withdrawn, Error(store.Revoked)))
+  let lapsed = settled_row(store.Active, 1010)
+  store.verify_row(lapsed, right("first"), 1500)
+  |> should.equal(#(
+    store.Row(..lapsed, status: store.TimedOut),
+    Error(store.Expired),
+  ))
+}

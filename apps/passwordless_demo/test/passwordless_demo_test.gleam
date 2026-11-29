@@ -52,6 +52,26 @@ fn start_configured(
     store.Store(identity.AccountId),
   expose_mailbox: Bool,
 ) -> Fixture {
+  start_launched(decorate, fn(service) {
+    case expose_mailbox {
+      True -> demo.start_with_mailbox(service)
+      False -> demo.start(service)
+    }
+  })
+}
+
+fn start_with_sender(wrap: fn(delivery.Sender) -> delivery.Sender) -> Fixture {
+  start_launched(fn(store) { store }, fn(service) {
+    demo.start_with_sender(service, wrap)
+  })
+}
+
+fn start_launched(
+  decorate: fn(store.Store(identity.AccountId)) ->
+    store.Store(identity.AccountId),
+  launch: fn(auth.Service(identity.AccountId)) ->
+    Result(demo.Demo, demo.StartError),
+) -> Fixture {
   let name = process.new_name("correio_browser_demo")
   let assert Ok(config) = pog.url_config(name, database_url())
   let assert Ok(pool) = config |> pog.pool_size(4) |> pog.start
@@ -72,10 +92,7 @@ fn start_configured(
       key,
     )
   let assert Ok(service) = auth.with_policy(service, 120_000, 3, 3_600_000)
-  let assert Ok(app) = case expose_mailbox {
-    True -> demo.start_with_mailbox(service)
-    False -> demo.start(service)
-  }
+  let assert Ok(app) = launch(service)
   Fixture(app, pool.pid, pool.data, service)
 }
 
@@ -114,9 +131,45 @@ fn get(app: demo.Demo, target: String, cookie: String) -> demo.Response {
   request(demo.port(app), "GET", target, [#("cookie", cookie)], "")
 }
 
-fn last_mail(app: demo.Demo) -> String {
+/// Waits until every admitted issue request's worker has finished, so a test
+/// can check what did not happen.
+fn await_issue_workers(app: demo.Demo) -> Nil {
+  await_issue_workers_until(app, now_ms() + 5000)
+}
+
+fn await_issue_workers_until(app: demo.Demo, deadline: Int) -> Nil {
+  case demo.issue_workers(app) {
+    0 -> Nil
+    _ -> {
+      { now_ms() < deadline } |> should.be_true
+      process.sleep(10)
+      await_issue_workers_until(app, deadline)
+    }
+  }
+}
+
+/// Issuance and delivery run after the reply, so a test waits for the mail.
+fn await_mails(app: demo.Demo, count: Int) -> List(message.Message) {
+  await_mails_until(app, count, now_ms() + 5000)
+}
+
+fn await_mails_until(
+  app: demo.Demo,
+  count: Int,
+  deadline: Int,
+) -> List(message.Message) {
   let assert Ok(messages) = demo.captured_messages(app)
-  let assert Ok(mail) = messages |> list.reverse |> list.first
+  case list.length(messages) >= count || now_ms() > deadline {
+    True -> messages
+    False -> {
+      process.sleep(10)
+      await_mails_until(app, count, deadline)
+    }
+  }
+}
+
+fn last_mail(app: demo.Demo) -> String {
+  let assert Ok(mail) = await_mails(app, 1) |> list.reverse |> list.first
   case message.view(mail).body {
     message.Text(body) | message.Alternative(body, _) -> body
     message.Html(body) -> body
@@ -130,7 +183,9 @@ fn csrf(page: demo.Response) -> String {
 }
 
 fn link(app: demo.Demo) -> #(String, String) {
+  let assert Ok(before) = demo.captured_messages(app)
   let issued = post(app, "/issue", "", "email=alice@example.com")
+  await_mails(app, list.length(before) + 1)
   issued.status |> should.equal(202)
   header(issued, "set-cookie")
   |> string.contains("HttpOnly; SameSite=Lax")
@@ -210,10 +265,99 @@ pub fn http_unknown_account_and_admission_are_neutral_test() {
     post(app, "/issue", "", "email=alice@example.com").status
     |> should.equal(202)
   })
+  list.length(await_mails(app, 3)) |> should.equal(3)
+  // Admission refused the rest before any work started.
+  await_issue_workers(app)
   let assert Ok(mails) = demo.captured_messages(app)
   list.length(mails) |> should.equal(3)
   stop(fixture)
 }
+
+/// Status, body and cookie alone do not hide account existence: a known
+/// address whose issuance or delivery is slow would be told apart by its
+/// response time. The reply never waits for issuance or delivery, and the
+/// challenge is still issued and mailed afterwards.
+pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
+  let slow_ms = 400
+  let fixture =
+    start_with_store(fn(backing) {
+      store.Store(..backing, issue: fn(command) {
+        process.sleep(slow_ms)
+        backing.issue(command)
+      })
+    })
+  let app = fixture.demo
+  let elapsed = fn(email) {
+    let started = now_ms()
+    post(app, "/issue", "", "email=" <> email).status |> should.equal(202)
+    now_ms() - started
+  }
+  let known = elapsed("alice@example.com")
+  let unknown = elapsed("nobody@example.com")
+  { known < slow_ms / 2 } |> should.be_true
+  { unknown < slow_ms / 2 } |> should.be_true
+  let target = last_mail(app)
+  let assert [_, answer] = string.split(target, "&answer=")
+  let assert Ok(_) =
+    auth.verify(
+      fixture.service,
+      pending_id(target),
+      "alice@example.com",
+      answer,
+    )
+  stop(fixture)
+}
+
+/// An account whose stored address cannot be parsed gets no challenge mail
+/// and leaves no pending browser flow behind.
+pub fn http_unparsable_destination_leaves_no_pending_flow_test() {
+  let fixture = start()
+  let app = fixture.demo
+  demo.set_account(app, "not-an-address", True) |> should.equal(Ok(Nil))
+  let issued = post(app, "/issue", "", "email=not-an-address")
+  issued.status |> should.equal(202)
+  await_issue_workers(app)
+  get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
+  let assert Ok([]) = demo.captured_messages(app)
+  stop(fixture)
+}
+
+/// A delivery whose outcome is unknown may have reached the mailbox: its
+/// pending flow stays so the link works, and the mail is never sent again. A
+/// definite failure removes the pending flow.
+pub fn http_uncertain_delivery_keeps_the_pending_flow_test() {
+  let fixture =
+    start_with_sender(fn(inner) {
+      fn(mail) {
+        let _ = inner(mail)
+        delivery.OutcomeUnknown
+      }
+    })
+  let app = fixture.demo
+  let #(browser, target) = link(app)
+  get(app, target, browser).status |> should.equal(303)
+  await_issue_workers(app)
+  let assert Ok([_]) = demo.captured_messages(app)
+  stop(fixture)
+
+  let attempted = process.new_subject()
+  let fixture =
+    start_with_sender(fn(_inner) {
+      fn(_mail) {
+        process.send(attempted, Nil)
+        delivery.NotSent(delivery.CaptureUnavailable)
+      }
+    })
+  let app = fixture.demo
+  let issued = post(fixture.demo, "/issue", "", "email=alice@example.com")
+  process.receive(attempted, 5000) |> should.equal(Ok(Nil))
+  await_issue_workers(app)
+  get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
+  stop(fixture)
+}
+
+@external(erlang, "correio_demo_test_ffi", "now_ms")
+fn now_ms() -> Int
 
 pub fn http_session_publication_recovers_without_second_verification_test() {
   let fixture = start()
@@ -510,7 +654,7 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
   let assert Ok(checkpoint) = capture.checkpoint(demo.mail_capture(app))
   post(app, "/issue", "", "email=alice@example.com").status |> should.equal(202)
   let assert Ok(mail) =
-    testing.await(checkpoint, matching: testing.to(reader), timeout_ms: 100)
+    testing.await(checkpoint, matching: testing.to(reader), timeout_ms: 5000)
   message.view(mail).subject |> string.contains("Sign") |> should.be_true
   let inbox = get(app, "/dev/mailbox", "")
   inbox.status |> should.equal(200)

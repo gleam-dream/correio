@@ -1,9 +1,16 @@
 -module(correio_demo_ffi).
 -behaviour(gen_server).
 -export([start/2, call/2, stop/1, random_token/0, milliseconds/0]).
+-export([owner/0, owner_call/2, stop_supervisor/1, log_warning/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 random_token() -> base64:encode(crypto:strong_rand_bytes(32), #{mode => urlsafe, padding => false}).
 milliseconds() -> erlang:system_time(millisecond).
+owner() -> self().
+owner_call(Owner, Function) ->
+  try gen_server:call(Owner, {admin, Function}, 5000) of Value -> {ok, Value}
+  catch _:_ -> {error, nil} end.
+stop_supervisor(Pid) -> unlink(Pid), try gen_server:stop(Pid, normal, 5000) catch _:_ -> ok end, nil.
+log_warning(Text) -> logger:warning("~ts", [Text]), nil.
 start(Initial, Handler) ->
   case gen_tcp:listen(0, [binary, {active, false}, {packet, http_bin}, {packet_size, 8192}, {reuseaddr, true}, {ip, {127,0,0,1}}, {backlog, 32}]) of
     {error, _} -> {error, nil};
@@ -15,9 +22,7 @@ start(Initial, Handler) ->
       spawn(fun() -> watch_lifetime(State, Listener, Listen) end),
       {ok, {{State, Listener, Listen}, Port}}
   end.
-call({State, _, _}, Function) ->
-  try gen_server:call(State, {admin, Function}, 5000) of Value -> {ok, Value}
-  catch _:_ -> {error, nil} end.
+call({State, _, _}, Function) -> owner_call(State, Function).
 stop({State, Listener, Listen}) ->
   ListenerRef = monitor(process, Listener), StateRef = monitor(process, State),
   gen_tcp:close(Listen),

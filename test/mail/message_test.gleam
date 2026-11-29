@@ -142,6 +142,17 @@ pub fn terminal_line_feed_cannot_bypass_field_validation_test() {
   |> should.be_error
 }
 
+/// RFC 5322 section 3.6.4 recommends a domain identifier on the right-hand
+/// side; the author's domain belongs to the generator, a reserved name does not.
+pub fn message_id_names_the_sender_domain_test() {
+  let assert Ok(from) = address.parse("login@Mail.Example.org")
+  let assert Ok(to) = address.parse("a@example.com")
+  let assert Ok(mail) = message.new(from, to, "Subject", message.Text("body"))
+  let assert Ok(rendered) = mime.render(mail)
+  string.ends_with(rendered.message_id, "@mail.example.org>")
+  |> should.be_true
+}
+
 pub fn render_returns_the_message_id_it_writes_test() {
   let assert Ok(a) = address.parse("a@example.com")
   let assert Ok(mail) = message.new(a, a, "Subject", message.Text("body"))

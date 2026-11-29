@@ -2,7 +2,7 @@
 
 Correio 0.2.0 is a breaking release. The adapters `correio_postgres`, `correio_postmark`, and `correio_mailbox` are released next and build on this core version, so their migration is part of this guide.
 
-This guide lists the changes in the order of how many applications they affect. If you only use `smtp`, `capture`, and `passwordless` with the PostgreSQL store, read sections 2, 3, and 5.
+This guide lists the changes in the order of how many applications they affect. If you only use `smtp`, `capture`, and `passwordless` with the PostgreSQL store, read sections 2, 3, 4, 7, and 8.
 
 ## 1. The memory store runs only under your supervisor
 
@@ -46,7 +46,7 @@ Steps:
 4. Build the store with `memory.store(name)`. It takes the name, not a runtime value.
 5. Delete the `memory.stop` call and the field that held the runtime. Stop the store by stopping its supervisor.
 
-The core package now depends on `gleam_otp` and `gleam_erlang` (each `>= 1.0.0 and < 2.0.0`). Run `gleam deps update correio` after raising the Correio version, naming each installed adapter as well (section 2).
+The core package now depends on `gleam_otp` and `gleam_erlang` (each `>= 1.0.0 and < 2.0.0`). Run `gleam deps update correio` after raising the Correio version, naming each installed adapter as well (section 3).
 
 Behavior to know:
 
@@ -55,7 +55,32 @@ Behavior to know:
 - The store removes rows past retention on its own timer, once a minute by default.
 - The store's time never goes below the latest value it has sampled, including with an injected `with_clock` function. A clock that moves backward can no longer revive a challenge the store discarded.
 
-## 2. Adapter dependency ranges
+## 2. SMTP requires a client name
+
+Affects every application that uses `correio/smtp`.
+
+**What changed.** `smtp.starttls`, `smtp.implicit_tls`, and `smtp.local_test` take a third argument, the client name sent in the EHLO greeting. There is no default. Before, every exchange greeted as `localhost`. A name that is not a domain or a bracketed address literal returns `Error(smtp.InvalidClientName)` when the configuration is built.
+
+**Why.** RFC 5321 section 4.1.1.1 asks for the client's fully qualified domain name, or an address literal when it has none. Receiving servers judge a sender by this greeting. See [ADR 0014](https://github.com/gleam-dream/correio/blob/main/docs/adr/0014-smtp-configuration-names-its-client.md).
+
+**Before.**
+
+```gleam
+let assert Ok(transport) = smtp.starttls("smtp.example.com", 587)
+```
+
+**After.**
+
+```gleam
+let assert Ok(transport) =
+  smtp.starttls("smtp.example.com", 587, "app.example.com")
+```
+
+- Pass the public domain name of the host that sends, usually the one its outbound address resolves back to. A host without one passes an address literal such as `"[192.0.2.1]"` or `"[IPv6:2001:db8::1]"`. A bare `"192.0.2.1"` is refused.
+- Tests against a local SMTP peer can pass `"localhost"`.
+- Code that matches every `smtp.ConfigError` adds `InvalidClientName`.
+
+## 3. Adapter dependency ranges
 
 Affects every application that installs an adapter.
 
@@ -84,7 +109,7 @@ correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "
 
 Run `gleam deps update http_gun correio_postmark`, then follow the [HTTP Gun migration guide](https://github.com/gleam-dream/http_gun/blob/main/docs/MIGRATION.md) for the code that starts and configures the client. The adapter's own calls keep their behavior: `postmark.deadline` still bounds each submission, a submission that passes that deadline after its request may have been written returns `OutcomeUnknown`, and every status keeps its mapping.
 
-## 3. Receipts carry the Message-ID
+## 4. Receipts carry the Message-ID
 
 Affects code that matches or builds a `delivery.Receipt`, such as test fakes and custom senders.
 
@@ -112,8 +137,9 @@ delivery.Accepted(delivery.Receipt(
 - Code that builds or matches a receipt by position adds the first field. Use labels, as above.
 - SMTP and capture receipts set `message_id` to the header value written into the message, angle brackets included. A Postmark receipt has `message_id: None`, because Postmark writes its own header. Its identifier stays in `provider_id`.
 - The `Message-ID` identifies a send for matching. It does not deduplicate.
+- The generated `Message-ID` names the From address's domain on its right-hand side, as RFC 5322 section 3.6.4 recommends, instead of `correio.invalid`. Code that parses the identifier or matches its `@correio.invalid` suffix must match the sender's domain.
 
-## 4. Postmark: a refused token is an authentication failure
+## 5. Postmark: a refused token is an authentication failure
 
 Affects applications that use `correio_postmark` and branch on `Rejected(Permanent)`.
 
@@ -142,7 +168,15 @@ case send(message) {
 
 Correct the token before retrying, as with any `NotSent` outcome.
 
-## 5. PostgreSQL: definite failures are faults
+## 6. Postmark: planned maintenance is a temporary rejection
+
+Affects applications that use `correio_postmark` and handle `OutcomeUnknown`.
+
+**What changed.** HTTP 503 with `ErrorCode` 100, Postmark's documented reply while its API is offline for maintenance, returns `Rejected(Temporary)` instead of `OutcomeUnknown`. Any other 503 stays `OutcomeUnknown`, because it may come from an intermediary after Postmark accepted the message.
+
+**What to do.** Retry a maintenance rejection later under your usual `Rejected(Temporary)` policy. Nothing was accepted, so the retry sends no duplicate.
+
+## 7. PostgreSQL: definite failures are faults
 
 Affects applications that use `correio_postgres`.
 
@@ -163,7 +197,17 @@ Affects applications that use `correio_postgres`.
 2. Treat `IncompatibleData` as a deployment fault: run `migrate`, or fix the schema or stored data.
 3. Keep your handling of `IssueUnknown`, `VerifyUnknown`, and `RevokeUnknown`. They remain for a failed begin, commit, or rollback, a lost reply to `cleanup` or `migrate`, and a driver exception.
 
-## 6. Recovery handles are bound to a store incarnation
+## 8. A wrong answer never reveals a challenge's state
+
+Affects applications that use `passwordless.verify` and show a different page for a used, revoked, or expired challenge.
+
+**What changed.** Verification checks the answer before it looks at the challenge. A wrong answer to a challenge that is consumed, revoked, expired, or past retention returns `Refused(WrongAnswer)` and changes nothing. Before, it returned `Consumed`, `Revoked`, or `Expired`, and a wrong answer that retried the consuming command returned `BindingMismatch`. The right answer still gets the real refusal, and a retry of the consuming command still gets its receipt.
+
+**Why.** A challenge identifier is not a secret. Anyone holding one could learn whether, and so roughly when, someone signed in with it. See [ADR 0013](https://github.com/gleam-dream/correio/blob/main/docs/adr/0013-verification-proves-the-secret-before-disclosing-state.md).
+
+**What to do.** Keep the "link already used" and "link expired" pages for `Consumed` and `Expired`; only a caller with the right answer reaches them now. Expect `WrongAnswer` in tests that verify a settled challenge with a wrong answer. A custom store that calls `store.verify_row` needs no change.
+
+## 9. Recovery handles are bound to a store incarnation
 
 Affects applications that keep an `IssueUnknown` handle across a memory store restart.
 
@@ -173,7 +217,7 @@ Affects applications that keep an `IssueUnknown` handle across a memory store re
 
 **What to do.** Treat `IssueExpired` from `recover_issue` as the end of that operation and issue a new challenge if the user still needs one. The PostgreSQL store keeps its rows across restarts and has one incarnation, so its handles remain recoverable.
 
-## 7. Rendering and text encoding
+## 10. Rendering and text encoding
 
 Affects code that calls `correio/mime` directly, and anything that compares raw message bytes.
 
@@ -201,7 +245,7 @@ let message_id = rendered.message_id
 
 Applications that only send through `smtp`, `capture`, or an adapter need no change. Update tests that assert the exact bytes or the base64 form of an ASCII message.
 
-## 8. Custom store authors
+## 11. Custom store authors
 
 Affects code that implements `correio/passwordless/store.Store`. Applications that only use `passwordless` are unaffected.
 
@@ -222,9 +266,12 @@ The reasons are in [ADR 0012](https://github.com/gleam-dream/correio/blob/main/d
 
 - [ ] Raise `correio` to `>= 0.2.0 and < 0.3.0`, and run `gleam deps update correio` with the names of your installed adapters.
 - [ ] Move the memory store under your supervisor (section 1).
-- [ ] Add `message_id:` to every `delivery.Receipt` you build or match (section 3).
-- [ ] With `correio_postmark` 0.3, raise `http_gun` to `>= 0.4.0 and < 0.5.0` (section 2).
-- [ ] Handle `NotSent(AuthenticationFailed)` from Postmark (section 4).
-- [ ] Stop expecting recovery handles for definite PostgreSQL failures (section 5).
-- [ ] Treat `IssueExpired` from `recover_issue` as final (section 6).
-- [ ] Update `mime.render` callers and byte-exact test assertions (section 7).
+- [ ] Pass a client name to every SMTP constructor (section 2).
+- [ ] Add `message_id:` to every `delivery.Receipt` you build or match (section 4).
+- [ ] With `correio_postmark` 0.2, raise `http_gun` to `>= 0.4.0 and < 0.5.0` (section 3).
+- [ ] Handle `NotSent(AuthenticationFailed)` from Postmark (section 5).
+- [ ] Retry Postmark maintenance replies as `Rejected(Temporary)` (section 6).
+- [ ] Stop expecting recovery handles for definite PostgreSQL failures (section 7).
+- [ ] Expect `WrongAnswer` for a wrong answer to a settled challenge (section 8).
+- [ ] Treat `IssueExpired` from `recover_issue` as final (section 9).
+- [ ] Update `mime.render` callers and byte-exact test assertions (section 10).

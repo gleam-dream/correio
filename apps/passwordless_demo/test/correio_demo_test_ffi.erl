@@ -1,7 +1,7 @@
 -module(correio_demo_test_ffi).
 -export([browser_run/3]).
 -export([partial_request/1, socket_closed/1, port_closed/1]).
--export([new_counter/0, increment/1]).
+-export([new_counter/0, increment/1, now_ms/0]).
 -export([database_url/0, stop_pool/1, request/5]).
 database_url() -> case os:getenv("DATABASE_URL") of false -> error(use_with_postgres_script); URL -> list_to_binary(URL) end.
 stop_pool(Pid) -> unlink(Pid), gen_server:stop(Pid, normal, 5000), nil.
@@ -22,6 +22,7 @@ receive_all(Socket, Acc) ->
   end.
 new_counter() -> atomics:new(1, []).
 increment(Ref) -> atomics:add_get(Ref, 1, 1).
+now_ms() -> erlang:monotonic_time(millisecond).
 partial_request(Port) ->
   {ok, Socket} = gen_tcp:connect({127,0,0,1}, Port, [binary, {active, false}], 5000),
   ok = gen_tcp:send(Socket, <<"POST /confirm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nx">>), Socket.
