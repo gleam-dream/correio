@@ -13,6 +13,9 @@ import gleam/http/request as http_request
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/otp/actor
+import gleam/otp/factory_supervisor as factory
+import gleam/otp/supervision
 import gleam/result
 import gleam/string
 import gleam/uri
@@ -32,20 +35,40 @@ pub type Response {
 }
 
 pub opaque type Demo {
-  Demo(runtime: Runtime(State), capture: capture.Capture, port: Int)
+  Demo(
+    runtime: Runtime(State),
+    issuers: process.Pid,
+    capture: capture.Capture,
+    port: Int,
+  )
 }
 
 pub type Runtime(state)
 
-/// Every admitted issue request answers no sooner than this many milliseconds
-/// after it arrived, so a known account's issuance and delivery take no
-/// visibly longer than an unknown address. The floor must exceed the slowest
-/// known-account path; an application whose delivery can be slower moves
-/// issuance and delivery off the response path instead.
-pub const issue_response_floor_ms = 150
+/// The process that owns the application state, reachable from issue workers.
+type Owner
+
+/// One admitted issue request, handed to a supervised worker so that the
+/// reply never waits for the account check, issuance, or delivery.
+type IssueJob {
+  IssueJob(
+    owner: Owner,
+    service: auth.Service(AccountId),
+    capture: capture.Capture,
+    origin: String,
+    destination: String,
+    mode: Mode,
+    browser: String,
+  )
+}
+
+type Run {
+  Run
+}
 
 pub type StartError {
   CaptureFailed
+  IssueWorkersFailed
   ListenerFailed
 }
 
@@ -93,6 +116,7 @@ type Window {
 type State {
   State(
     service: auth.Service(AccountId),
+    issuers: factory.Supervisor(IssueJob, process.Subject(Run)),
     capture: capture.Capture,
     mailbox: Option(correio_mailbox.Mailbox),
     origin: String,
@@ -130,11 +154,23 @@ fn start_configured(
     }
     False -> None
   }
+  // Workers are temporary: a crashed worker may have sent mail, so it is
+  // never restarted and the mail is never sent twice.
+  use actor.Started(issuers_pid, issuers) <- result.try(
+    factory.worker_child(start_issuer)
+    |> factory.restart_strategy(supervision.Temporary)
+    |> factory.start
+    |> result.map_error(fn(_) {
+      let _ = capture.stop(mail)
+      IssueWorkersFailed
+    }),
+  )
   case
     start_runtime(
       fn(port) {
         State(
           service,
+          issuers,
           mail,
           mailbox,
           "http://127.0.0.1:" <> int.to_string(port),
@@ -149,8 +185,9 @@ fn start_configured(
       handle,
     )
   {
-    Ok(#(runtime, port)) -> Ok(Demo(runtime, mail, port))
+    Ok(#(runtime, port)) -> Ok(Demo(runtime, issuers_pid, mail, port))
     Error(_) -> {
+      stop_supervisor(issuers_pid)
       let _ = capture.stop(mail)
       Error(ListenerFailed)
     }
@@ -196,6 +233,7 @@ pub fn stop(demo: Demo) -> Result(Nil, StopError) {
   use _ <- result.try(
     stop_runtime(demo.runtime) |> result.map_error(fn(_) { RuntimeStopFailed }),
   )
+  stop_supervisor(demo.issuers)
   capture.stop(demo.capture) |> result.map_error(fn(_) { CaptureStopFailed })
 }
 
@@ -232,7 +270,6 @@ fn mailbox_response(
 }
 
 fn handle_application(state: State, request: Request) -> #(State, Response) {
-  let arrived = monotonic_milliseconds()
   let now = milliseconds()
   let state = prune(state, now)
   let path =
@@ -245,7 +282,7 @@ fn handle_application(state: State, request: Request) -> #(State, Response) {
         "<form method=post action=/issue><input name=email><button>Email sign-in link</button></form>",
       ),
     )
-    "POST", "/issue" -> issue(state, request, now, arrived)
+    "POST", "/issue" -> issue(state, request, now)
     "GET", "/login" -> landing(state, request)
     "GET", "/confirm" -> confirm_page(state, request)
     "GET", "/code" -> code_page(state, request)
@@ -255,116 +292,161 @@ fn handle_application(state: State, request: Request) -> #(State, Response) {
   }
 }
 
-/// `arrived` is monotonic time, so a wall-clock correction during the request
-/// neither skips nor stretches the floor.
-fn issue(
-  state: State,
-  request: Request,
-  now: Int,
-  arrived: Int,
-) -> #(State, Response) {
+/// The reply depends only on the request and admission, never on whether the
+/// account exists: the account check, issuance, and delivery run afterwards in
+/// a supervised worker, whose failures are logged rather than answered.
+fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
   case header(request, "origin") == state.origin {
     False -> #(state, response(403, "Request refused"))
     True -> {
-      let reply = issue_neutrally(state, request, now)
-      wait_until(arrived + issue_response_floor_ms)
-      reply
+      let fields = parameters(request.body)
+      let destination = field(fields, "email")
+      let mode = case field(fields, "mode") {
+        "code" -> Code
+        _ -> Link
+      }
+      let browser = random_token()
+      let #(state, origin_allowed) =
+        admit(state, "origin:" <> state.origin, 20, now)
+      let #(state, destination_allowed) =
+        admit(state, "destination:" <> destination, 3, now)
+      case
+        origin_allowed
+        && destination_allowed
+        && string.byte_size(destination) <= 320
+      {
+        False -> Nil
+        True -> {
+          let job =
+            IssueJob(
+              owner(),
+              state.service,
+              state.capture,
+              state.origin,
+              destination,
+              mode,
+              browser,
+            )
+          case factory.start_child(state.issuers, job) {
+            Ok(worker) -> process.send(worker.data, Run)
+            Error(_) -> log_warning("demo: the issue worker did not start")
+          }
+        }
+      }
+      #(
+        state,
+        Response(
+          202,
+          [#("set-cookie", cookie("browser", browser)), ..security_headers()],
+          "If this account exists, an email is ready.",
+        ),
+      )
     }
   }
 }
 
-fn wait_until(deadline: Int) -> Nil {
-  case deadline - monotonic_milliseconds() {
-    remaining if remaining > 0 -> process.sleep(remaining)
-    _ -> Nil
+fn start_issuer(job: IssueJob) -> actor.StartResult(process.Subject(Run)) {
+  actor.new(job)
+  |> actor.on_message(fn(job, _run) {
+    run_issue(job)
+    actor.stop()
+  })
+  |> actor.start
+}
+
+fn run_issue(job: IssueJob) -> Nil {
+  case owner_call(job.owner, fn(state) { #(state, claim(state, job)) }) {
+    Ok(Some(account)) -> issue_and_send(job, account)
+    Ok(None) -> Nil
+    Error(Nil) -> log_warning("demo: the application stopped before issuance")
   }
 }
 
-fn issue_neutrally(
-  state: State,
-  request: Request,
-  now: Int,
-) -> #(State, Response) {
-  let fields = parameters(request.body)
-  let destination = field(fields, "email")
-  let mode = case field(fields, "mode") {
-    "code" -> Code
-    _ -> Link
+/// The account that may receive a challenge for this destination, if any.
+fn claim(state: State, job: IssueJob) -> Option(AccountId) {
+  case state.account.enabled && state.account.email == job.destination {
+    True -> Some(state.account.id)
+    False -> None
   }
-  let browser = random_token()
-  let #(state, origin_allowed) =
-    admit(state, "origin:" <> state.origin, 20, now)
-  let #(state, destination_allowed) =
-    admit(state, "destination:" <> destination, 3, now)
-  let neutral =
-    Response(
-      202,
-      [#("set-cookie", cookie("browser", browser)), ..security_headers()],
-      "If this account exists, an email is ready.",
-    )
-  case
-    origin_allowed
-    && destination_allowed
-    && dict.size(state.pending) < 100
-    && string.byte_size(destination) <= 320
-    && state.account.enabled
-    && state.account.email == destination
-  {
-    False -> #(state, neutral)
-    True ->
-      case
-        auth.issue(state.service, state.account.id, destination, case mode {
-          Link -> auth.MagicLink
-          Code -> auth.EmailCode(6)
-        })
-      {
-        Error(_) -> #(state, neutral)
-        Ok(challenge) -> {
-          let id = auth.challenge_id(challenge)
-          let pending =
-            Pending(
-              state.account.id,
-              id,
-              destination,
-              browser,
-              random_token(),
-              mode,
-              AwaitingAnswer(None),
-              auth.challenge_expires_at(challenge),
-            )
-          let body = case mode {
-            Link ->
-              state.origin
-              <> "/login?id="
-              <> id
-              <> "&answer="
-              <> auth.challenge_answer(challenge)
-            Code ->
-              "Challenge: "
-              <> id
-              <> "\nCode: "
-              <> auth.challenge_answer(challenge)
-              <> "\n"
-              <> state.origin
-              <> "/code?id="
-              <> id
-          }
-          let assert Ok(from) = address.parse("login@example.com")
-          let assert Ok(to) = address.parse(destination)
-          let assert Ok(mail) =
-            message.new(from, to, "Sign in", message.Text(body))
-          case capture.send(state.capture, mail) {
-            delivery.Accepted(_) -> #(
-              State(
-                ..state,
-                pending: dict.insert(state.pending, browser, pending),
-              ),
-              neutral,
-            )
-            _ -> #(state, neutral)
-          }
-        }
+}
+
+fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
+  let method = case job.mode {
+    Link -> auth.MagicLink
+    Code -> auth.EmailCode(6)
+  }
+  case auth.issue(job.service, account, job.destination, method) {
+    Error(_) -> log_warning("demo: challenge issuance failed")
+    Ok(challenge) -> {
+      let id = auth.challenge_id(challenge)
+      let pending =
+        Pending(
+          account,
+          id,
+          job.destination,
+          job.browser,
+          random_token(),
+          job.mode,
+          AwaitingAnswer(None),
+          auth.challenge_expires_at(challenge),
+        )
+      // The pending state exists before the mail does, so a link opened as
+      // soon as it arrives finds it.
+      case owner_call(job.owner, fn(state) { record(state, pending) }) {
+        Ok(True) -> send(job, challenge)
+        _ -> log_warning("demo: pending sign-ins are full; no mail was sent")
       }
+    }
+  }
+}
+
+fn record(state: State, pending: Pending) -> #(State, Bool) {
+  case dict.size(state.pending) < 100 {
+    True -> #(
+      State(
+        ..state,
+        pending: dict.insert(state.pending, pending.browser, pending),
+      ),
+      True,
+    )
+    False -> #(state, False)
+  }
+}
+
+fn send(job: IssueJob, challenge: auth.Challenge(AccountId)) -> Nil {
+  let id = auth.challenge_id(challenge)
+  let body = case job.mode {
+    Link ->
+      job.origin
+      <> "/login?id="
+      <> id
+      <> "&answer="
+      <> auth.challenge_answer(challenge)
+    Code ->
+      "Challenge: "
+      <> id
+      <> "\nCode: "
+      <> auth.challenge_answer(challenge)
+      <> "\n"
+      <> job.origin
+      <> "/code?id="
+      <> id
+  }
+  let assert Ok(from) = address.parse("login@example.com")
+  let assert Ok(to) = address.parse(job.destination)
+  let assert Ok(mail) = message.new(from, to, "Sign in", message.Text(body))
+  case capture.send(job.capture, mail) {
+    delivery.Accepted(_) -> Nil
+    _ -> {
+      let _ =
+        owner_call(job.owner, fn(state) {
+          #(
+            State(..state, pending: dict.delete(state.pending, job.browser)),
+            Nil,
+          )
+        })
+      log_warning("demo: sign-in mail was not delivered")
+    }
   }
 }
 
@@ -707,8 +789,20 @@ fn random_token() -> String
 @external(erlang, "correio_demo_ffi", "milliseconds")
 fn milliseconds() -> Int
 
-@external(erlang, "correio_demo_ffi", "monotonic_milliseconds")
-fn monotonic_milliseconds() -> Int
+@external(erlang, "correio_demo_ffi", "owner")
+fn owner() -> Owner
+
+@external(erlang, "correio_demo_ffi", "owner_call")
+fn owner_call(
+  owner: Owner,
+  function: fn(State) -> #(State, a),
+) -> Result(a, Nil)
+
+@external(erlang, "correio_demo_ffi", "stop_supervisor")
+fn stop_supervisor(pid: process.Pid) -> Nil
+
+@external(erlang, "correio_demo_ffi", "log_warning")
+fn log_warning(text: String) -> Nil
 
 @external(erlang, "correio_demo_ffi", "start")
 fn start_runtime(

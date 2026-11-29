@@ -114,9 +114,28 @@ fn get(app: demo.Demo, target: String, cookie: String) -> demo.Response {
   request(demo.port(app), "GET", target, [#("cookie", cookie)], "")
 }
 
-fn last_mail(app: demo.Demo) -> String {
+/// Issuance and delivery run after the reply, so a test waits for the mail.
+fn await_mails(app: demo.Demo, count: Int) -> List(message.Message) {
+  await_mails_until(app, count, now_ms() + 5000)
+}
+
+fn await_mails_until(
+  app: demo.Demo,
+  count: Int,
+  deadline: Int,
+) -> List(message.Message) {
   let assert Ok(messages) = demo.captured_messages(app)
-  let assert Ok(mail) = messages |> list.reverse |> list.first
+  case list.length(messages) >= count || now_ms() > deadline {
+    True -> messages
+    False -> {
+      process.sleep(10)
+      await_mails_until(app, count, deadline)
+    }
+  }
+}
+
+fn last_mail(app: demo.Demo) -> String {
+  let assert Ok(mail) = await_mails(app, 1) |> list.reverse |> list.first
   case message.view(mail).body {
     message.Text(body) | message.Alternative(body, _) -> body
     message.Html(body) -> body
@@ -130,7 +149,9 @@ fn csrf(page: demo.Response) -> String {
 }
 
 fn link(app: demo.Demo) -> #(String, String) {
+  let assert Ok(before) = demo.captured_messages(app)
   let issued = post(app, "/issue", "", "email=alice@example.com")
+  await_mails(app, list.length(before) + 1)
   issued.status |> should.equal(202)
   header(issued, "set-cookie")
   |> string.contains("HttpOnly; SameSite=Lax")
@@ -210,25 +231,46 @@ pub fn http_unknown_account_and_admission_are_neutral_test() {
     post(app, "/issue", "", "email=alice@example.com").status
     |> should.equal(202)
   })
+  list.length(await_mails(app, 3)) |> should.equal(3)
+  // Admission refused the rest before any work started.
+  process.sleep(100)
   let assert Ok(mails) = demo.captured_messages(app)
   list.length(mails) |> should.equal(3)
   stop(fixture)
 }
 
-/// Status, body and cookie alone do not hide account existence: an unknown
-/// address that returned at once would be told apart by its response time.
-pub fn http_issue_timing_does_not_reveal_the_account_test() {
-  let fixture = start()
+/// Status, body and cookie alone do not hide account existence: a known
+/// address whose issuance or delivery is slow would be told apart by its
+/// response time. The reply never waits for issuance or delivery, and the
+/// challenge is still issued and mailed afterwards.
+pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
+  let slow_ms = 400
+  let fixture =
+    start_with_store(fn(backing) {
+      store.Store(..backing, issue: fn(command) {
+        process.sleep(slow_ms)
+        backing.issue(command)
+      })
+    })
   let app = fixture.demo
   let elapsed = fn(email) {
     let started = now_ms()
     post(app, "/issue", "", "email=" <> email).status |> should.equal(202)
     now_ms() - started
   }
-  { elapsed("alice@example.com") >= demo.issue_response_floor_ms }
-  |> should.be_true
-  { elapsed("nobody@example.com") >= demo.issue_response_floor_ms }
-  |> should.be_true
+  let known = elapsed("alice@example.com")
+  let unknown = elapsed("nobody@example.com")
+  { known < slow_ms / 2 } |> should.be_true
+  { unknown < slow_ms / 2 } |> should.be_true
+  let target = last_mail(app)
+  let assert [_, answer] = string.split(target, "&answer=")
+  let assert Ok(_) =
+    auth.verify(
+      fixture.service,
+      pending_id(target),
+      "alice@example.com",
+      answer,
+    )
   stop(fixture)
 }
 
@@ -530,7 +572,7 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
   let assert Ok(checkpoint) = capture.checkpoint(demo.mail_capture(app))
   post(app, "/issue", "", "email=alice@example.com").status |> should.equal(202)
   let assert Ok(mail) =
-    testing.await(checkpoint, matching: testing.to(reader), timeout_ms: 100)
+    testing.await(checkpoint, matching: testing.to(reader), timeout_ms: 5000)
   message.view(mail).subject |> string.contains("Sign") |> should.be_true
   let inbox = get(app, "/dev/mailbox", "")
   inbox.status |> should.equal(200)
