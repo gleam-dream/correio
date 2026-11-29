@@ -1,6 +1,13 @@
 //// One bounded SMTP exchange per send. No connection pool or automatic retry.
 //// SMTP aborts before DATA if any recipient is refused; it never partially
 //// delivers a transaction. Accepted means every admitted envelope recipient.
+////
+//// Every configuration names the client in its EHLO greeting. The client name
+//// is the sending host's fully qualified domain name, or a bracketed address
+//// literal such as `[192.0.2.1]` or `[IPv6:2001:db8::1]` when it has none
+//// (RFC 5321 sections 4.1.1.1 and 4.1.3). There is no default: receiving
+//// servers judge a sender by this name, and a guessed one is usually wrong.
+//// A name that is neither is refused with `InvalidClientName`.
 
 import correio/address
 import correio/delivery.{type Outcome}
@@ -12,6 +19,7 @@ import gleam/string
 
 pub type ConfigError {
   InvalidHost
+  InvalidClientName
   InvalidPort
   InvalidDeadline
   InvalidCredentials
@@ -29,6 +37,7 @@ pub opaque type Config {
   Config(
     host: String,
     port: Int,
+    client_name: String,
     security: Security,
     credentials: Option(#(String, String)),
     deadline_ms: Int,
@@ -37,34 +46,56 @@ pub opaque type Config {
   )
 }
 
-pub fn starttls(host: String, port: Int) -> Result(Config, ConfigError) {
-  configure(host, port, StartTlsRequired)
+/// Submit over plaintext upgraded with mandatory STARTTLS, usually port 587.
+pub fn starttls(
+  host: String,
+  port: Int,
+  client_name: String,
+) -> Result(Config, ConfigError) {
+  configure(host, port, client_name, StartTlsRequired)
 }
 
-pub fn implicit_tls(host: String, port: Int) -> Result(Config, ConfigError) {
-  configure(host, port, ImplicitTls)
+/// Submit over TLS from the first byte, usually port 465.
+pub fn implicit_tls(
+  host: String,
+  port: Int,
+  client_name: String,
+) -> Result(Config, ConfigError) {
+  configure(host, port, client_name, ImplicitTls)
 }
 
 /// Plaintext is restricted to the literal loopback addresses and localhost.
 /// Credentials cannot be added to this configuration.
-pub fn local_test(host: String, port: Int) -> Result(Config, ConfigError) {
-  configure(host, port, LocalTestPlaintext)
+pub fn local_test(
+  host: String,
+  port: Int,
+  client_name: String,
+) -> Result(Config, ConfigError) {
+  configure(host, port, client_name, LocalTestPlaintext)
 }
 
 fn configure(
   host: String,
   port: Int,
+  client_name: String,
   security: Security,
 ) -> Result(Config, ConfigError) {
-  case valid_host(host), port > 0 && port <= 65_535, security {
-    False, _, _ -> Error(InvalidHost)
-    _, False, _ -> Error(InvalidPort)
-    True, True, LocalTestPlaintext ->
+  case
+    valid_host(host),
+    port > 0 && port <= 65_535,
+    valid_client_name(client_name),
+    security
+  {
+    False, _, _, _ -> Error(InvalidHost)
+    _, False, _, _ -> Error(InvalidPort)
+    _, _, False, _ -> Error(InvalidClientName)
+    True, True, True, LocalTestPlaintext ->
       case list.contains(["localhost", "127.0.0.1", "::1"], host) {
         True ->
           Ok(Config(
             host,
             port,
+            client_name,
             security,
             None,
             10_000,
@@ -73,10 +104,11 @@ fn configure(
           ))
         False -> Error(InvalidHost)
       }
-    True, True, _ ->
+    True, True, True, _ ->
       Ok(Config(
         host,
         port,
+        client_name,
         security,
         None,
         10_000,
@@ -142,6 +174,7 @@ pub fn send(config: Config, message: Message) -> Outcome {
         submit(
           config.host,
           config.port,
+          config.client_name,
           config.security,
           config.credentials,
           config.deadline_ms,
@@ -180,6 +213,7 @@ type Submission {
 fn submit(
   host: String,
   port: Int,
+  client_name: String,
   security: Security,
   credentials: Option(#(String, String)),
   deadline_ms: Int,
@@ -191,6 +225,9 @@ fn submit(
 
 @external(erlang, "correio_smtp_ffi", "valid_host")
 fn valid_host(value: String) -> Bool
+
+@external(erlang, "correio_smtp_ffi", "valid_client_name")
+fn valid_client_name(value: String) -> Bool
 
 @external(erlang, "correio_smtp_ffi", "valid_roots")
 fn valid_roots(value: BitArray) -> Bool

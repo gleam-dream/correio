@@ -65,11 +65,15 @@ pub fn run() -> Nil {
   assert notify(fn(_) { delivery.OutcomeUnknown }, mail) == Investigate
 
   // SMTP is configured as data and injected the same way. Configuration
-  // contacts no server; only `smtp.send` or the sender it returns does.
+  // contacts no server; only `smtp.send` or the sender it returns does. The
+  // client name is required: EHLO sends this host's domain or address literal.
   let assert Ok(config) =
-    smtp.starttls("smtp.example.com", 587) |> result.try(smtp.deadline(_, 5000))
+    smtp.starttls("smtp.example.com", 587, "app.example.com")
+    |> result.try(smtp.deadline(_, 5000))
   let _smtp_sender: delivery.Sender = smtp.sender(config)
-  assert result.is_error(smtp.starttls("", 587))
+  assert smtp.starttls("", 587, "app.example.com") == Error(smtp.InvalidHost)
+  assert smtp.starttls("smtp.example.com", 587, "app example")
+    == Error(smtp.InvalidClientName)
 
   // Safe diagnostics omit addresses, bodies and provider responses.
   assert delivery.describe(delivery.OutcomeUnknown) != ""
