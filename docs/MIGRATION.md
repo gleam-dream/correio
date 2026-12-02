@@ -55,11 +55,11 @@ Affects code that parses the `Message-ID` of a sent message or matches its right
 
 Affects applications that use `passwordless.verify` and show a different page for a used, revoked, or expired challenge.
 
-**What changed.** Verification checks the answer before it looks at the challenge. A wrong answer to a challenge that is consumed, revoked, expired, or past retention returns `Refused(WrongAnswer)` and changes nothing. Before, it returned `Consumed`, `Revoked`, or `Expired`, and a wrong answer that retried the consuming command returned `BindingMismatch`. The right answer still gets the real refusal, and a retry of the consuming command still gets its receipt.
+**What changed.** Verification checks the answer before it looks at the challenge. A wrong answer to a challenge that is consumed, revoked, expired, or past retention returns `Refused(WrongAnswer)` and changes nothing. Before, it returned `Consumed`, `Revoked`, or `Expired`, and a wrong answer that retried the consuming command returned `BindingMismatch`. The right answer still gets the real refusal, and a retry of the consuming command still gets its receipt until retention ends; after that it gets `Expired`. One exception keeps a recorded outcome stable: a command whose wrong answer was recorded while the challenge was live returns `WrongAnswer` again when it is retried, even with the right answer.
 
 **Why.** A challenge identifier is not a secret. Anyone holding one could learn whether, and so roughly when, someone signed in with it. See [ADR 0013](https://github.com/gleam-dream/correio/blob/main/docs/adr/0013-verification-proves-the-secret-before-disclosing-state.md).
 
-**What to do.** Keep the "link already used" and "link expired" pages for `Consumed` and `Expired`; only a caller with the right answer reaches them now. Expect `WrongAnswer` in tests that verify a settled challenge with a wrong answer. A custom store that calls `store.verify_row` needs no change.
+**What to do.** Keep the "link already used" and "link expired" pages for `Consumed` and `Expired`; only a caller with the right answer reaches them now. Expect `WrongAnswer` in tests that verify a settled challenge with a wrong answer. A custom store that calls `store.verify_row` needs no change. A custom store that decides verification itself must follow the same rule, or it keeps disclosing state after the upgrade: compare the verifier in constant time before examining the row, and answer a wrong verifier on a row that can no longer be spent as `WrongAnswer` without recording anything.
 
 ## 4. The dependency range and the adapters
 
