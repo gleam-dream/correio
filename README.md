@@ -1,13 +1,11 @@
 # Correio
 
-> **Version 0.2.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.1.
+> **Version 0.3.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.2. It also holds the guide from 0.1 to 0.2.
 >
-> - The memory store runs only as a child of your supervisor: `memory.start` and `memory.stop` are removed.
-> - Recovery handles are bound to a store incarnation: an issue handle kept across a memory store restart ends as `IssueExpired`. The memory store's clock never moves backward.
-> - `delivery.Receipt` has a new first field, `message_id`, and `mime.render` returns a `Rendered` value.
-> - Postmark's refusal of a server token is `NotSent(AuthenticationFailed)`, no longer `Rejected(Permanent)`.
-> - The PostgreSQL adapter reports definite storage failures as faults, not `Unknown`.
-> - The adapters (`correio_postgres`, `correio_postmark`, `correio_mailbox`) release next and require Correio 0.2.
+> - `smtp.starttls`, `smtp.implicit_tls`, and `smtp.local_test` take the client name sent in EHLO as a required third argument, and refuse an invalid one with `InvalidClientName`.
+> - The generated `Message-ID` ends in the From address's domain, no longer in `correio.invalid`.
+> - A wrong answer to a consumed, revoked, or expired challenge returns `WrongAnswer`, no longer the challenge's state.
+> - The adapters (`correio_postgres`, `correio_postmark`, `correio_mailbox`) at 0.2.0 require Correio 0.2. Their releases for Correio 0.3 follow; an application that installs one stays on 0.2 until then.
 
 [![CI](https://github.com/gleam-dream/correio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/correio/actions/workflows/ci.yml)
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
