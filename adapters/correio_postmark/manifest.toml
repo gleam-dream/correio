@@ -7,7 +7,7 @@
 # You should check this file into your source control repository.
 
 packages = [
-  { name = "correio", version = "0.2.0", build_tools = ["gleam"], requirements = ["gen_smtp", "gleam_erlang", "gleam_otp", "gleam_stdlib"], otp_app = "correio", source = "hex", outer_checksum = "87E88E7294DF415426C3DCB16EA3F09F8500309F413656A1D06BE237BB2F6ADC" },
+  { name = "correio", version = "0.3.0", build_tools = ["gleam"], requirements = ["gen_smtp", "gleam_erlang", "gleam_otp", "gleam_stdlib"], otp_app = "correio", source = "hex", outer_checksum = "A69CF1967E3703162D0C264730B57AFB196F3A81721E14116A032327B542760C" },
   { name = "cowlib", version = "2.21.0", build_tools = ["make", "rebar3"], requirements = [], otp_app = "cowlib", source = "hex", outer_checksum = "0960248773762A5319B3C17285028BC76F54F58EF0F9451367401BDF67B46274" },
   { name = "file_streams", version = "1.7.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "file_streams", source = "hex", outer_checksum = "62757932B5FAC14FC9D0EE69BC4694DC6EA9F0FE6E198F695711C4FCAC1F7A26" },
   { name = "filepath", version = "1.1.2", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "filepath", source = "hex", outer_checksum = "B06A9AF0BF10E51401D64B98E4B627F1D2E48C154967DA7AF4D0914780A6D40A" },

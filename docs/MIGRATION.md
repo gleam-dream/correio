@@ -2,7 +2,7 @@
 
 Correio 0.3.0 is a breaking release of the core package. It changes SMTP configuration, the generated `Message-ID`, and what a wrong answer to a settled challenge returns. Upgrading from 0.1? Apply the [0.1 to 0.2 guide](#migrating-from-correio-01-to-02) below first, then this one.
 
-An application that installs an adapter reads section 4 before it raises the range: the adapters at 0.2.0 do not resolve with Correio 0.3.
+An application that installs an adapter reads section 4 before it raises the range: the adapters at 0.2.0 do not resolve with Correio 0.3, and each one moves to 0.2.1 with it.
 
 ## 1. SMTP requires a client name
 
@@ -81,16 +81,22 @@ correio = ">= 0.3.0 and < 0.4.0"
 
 Change the range in your `gleam.toml`, run `gleam deps update correio`, and commit `manifest.toml`.
 
-`correio_postgres`, `correio_postmark`, and `correio_mailbox` at 0.2.0 require `correio >= 0.2.0 and < 0.3.0`. An application that installs one of them cannot resolve Correio 0.3 beside it. The adapter releases for Correio 0.3 follow this release; until the one you install is tagged, stay on Correio 0.2. When it is, raise the adapter's `ref` in the same change and name it in the update command, as in `gleam deps update correio correio_postmark`.
+`correio_postgres`, `correio_postmark`, and `correio_mailbox` at 0.2.0 require `correio >= 0.2.0 and < 0.3.0`. An application that installs one of them cannot resolve Correio 0.3 beside it. Version 0.2.1 of each adapter requires `correio >= 0.2.0 and < 0.4.0` and has no other change to its dependencies. Raise the adapter's `ref` to its 0.2.1 tag in the same change:
 
-The next `correio_postmark` also changes one outcome. HTTP 503 with `ErrorCode` 100, Postmark's documented reply while its API is offline for maintenance, returns `Rejected(Temporary)` instead of `OutcomeUnknown`. Any other 503 stays `OutcomeUnknown`, because it may come from an intermediary after Postmark accepted the message. Nothing was accepted in the maintenance case, so retrying it under your usual `Rejected(Temporary)` policy sends no duplicate.
+```toml
+correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.2.1", path = "adapters/correio_postmark" }
+```
+
+Name each installed adapter in the update command, as in `gleam deps update correio correio_postmark`.
+
+`correio_postmark` 0.2.1 also changes one outcome. HTTP 503 with `ErrorCode` 100, Postmark's documented reply while its API is offline for maintenance, returns `Rejected(Temporary)` instead of `OutcomeUnknown`. Any other 503 stays `OutcomeUnknown`, because it may come from an intermediary after Postmark accepted the message. Nothing was accepted in the maintenance case, so retrying it under your usual `Rejected(Temporary)` policy sends no duplicate.
 
 ## Checklist for 0.3
 
 - [ ] Pass a client name to every SMTP constructor (section 1).
 - [ ] Match the sender's domain wherever code or a test matched `@correio.invalid` (section 2).
 - [ ] Expect `WrongAnswer` for a wrong answer to a settled challenge (section 3).
-- [ ] Raise `correio` to `>= 0.3.0 and < 0.4.0` once every adapter you install has a release for Correio 0.3, and raise those adapters with it (section 4).
+- [ ] Raise `correio` to `>= 0.3.0 and < 0.4.0`, and raise every adapter you install to its 0.2.1 tag in the same change (section 4).
 
 # Migrating from Correio 0.1 to 0.2
 

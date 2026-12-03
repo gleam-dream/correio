@@ -5,7 +5,7 @@
 > - `smtp.starttls`, `smtp.implicit_tls`, and `smtp.local_test` take the client name sent in EHLO as a required third argument, and refuse an invalid one with `InvalidClientName`.
 > - The generated `Message-ID` ends in the From address's domain, no longer in `correio.invalid`.
 > - A wrong answer to a consumed, revoked, or expired challenge returns `WrongAnswer`, no longer the challenge's state.
-> - The adapters (`correio_postgres`, `correio_postmark`, `correio_mailbox`) at 0.2.0 require Correio 0.2. Their releases for Correio 0.3 follow; an application that installs one stays on 0.2 until then.
+> - The adapters (`correio_postgres`, `correio_postmark`, `correio_mailbox`) at 0.2.0 require Correio 0.2. Version 0.2.1 of each accepts Correio 0.3; an application that installs one raises its `ref` to the `-v0.2.1` tag in the same change.
 
 [![CI](https://github.com/gleam-dream/correio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/correio/actions/workflows/ci.yml)
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
