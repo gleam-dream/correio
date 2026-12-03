@@ -18,9 +18,9 @@ Add Correio and HTTP Gun from Hex and the Postmark adapter from its Git subdirec
 
 ```toml
 [dependencies]
-correio = ">= 0.2.0 and < 0.3.0"
+correio = ">= 0.3.0 and < 0.4.0"
 http_gun = ">= 0.4.0 and < 0.5.0"
-correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.2.0", path = "adapters/correio_postmark" }
+correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.2.1", path = "adapters/correio_postmark" }
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.

@@ -16,9 +16,9 @@ Add Correio and Pog from Hex and the PostgreSQL adapter from its Git subdirector
 
 ```toml
 [dependencies]
-correio = ">= 0.2.0 and < 0.3.0"
+correio = ">= 0.3.0 and < 0.4.0"
 pog = ">= 4.0.0 and < 5.0.0"
-correio_postgres = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postgres-v0.2.0", path = "adapters/correio_postgres" }
+correio_postgres = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postgres-v0.2.1", path = "adapters/correio_postgres" }
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.
