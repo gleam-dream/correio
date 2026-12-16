@@ -6,6 +6,7 @@ import correio/delivery
 import correio/message
 import correio/passwordless as auth
 import correio_mailbox
+import gleam/bit_array
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/http
@@ -332,7 +333,7 @@ fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
       case
         origin_allowed
         && destination_allowed
-        && string.byte_size(destination) <= 320
+        && bit_array.byte_size(bit_array.from_string(destination)) <= 320
       {
         False -> Nil
         True -> {
@@ -509,7 +510,8 @@ fn landing(state: State, request: Request) -> #(State, Response) {
     Ok(pending) if pending.mode == Link ->
       case
         pending.id == field(fields, "id")
-        && string.byte_size(field(fields, "answer")) <= 128
+        && bit_array.byte_size(bit_array.from_string(field(fields, "answer")))
+        <= 128
       {
         True -> {
           let pending =

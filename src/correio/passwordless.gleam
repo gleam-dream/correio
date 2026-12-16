@@ -1,6 +1,7 @@
 //// Independent passwordless evidence. Applications own delivery and sessions.
 
 import correio/passwordless/store
+import gleam/bit_array
 import gleam/result
 import gleam/string
 
@@ -163,7 +164,7 @@ pub fn verify(
   case
     valid_id(id)
     && valid_binding(destination)
-    && string.byte_size(answer) <= 128
+    && bit_array.byte_size(bit_array.from_string(answer)) <= 128
   {
     False -> Error(Refused(store.Malformed))
     True ->
@@ -251,8 +252,8 @@ pub fn verification_id(evidence: Verified(a)) -> String {
 }
 
 fn valid_binding(value: String) -> Bool {
-  string.byte_size(value) > 0
-  && string.byte_size(value) <= 320
+  bit_array.byte_size(bit_array.from_string(value)) > 0
+  && bit_array.byte_size(bit_array.from_string(value)) <= 320
   && !string.contains(value, "\r")
   && !string.contains(value, "\n")
   && !string.contains(value, "\u{0000}")

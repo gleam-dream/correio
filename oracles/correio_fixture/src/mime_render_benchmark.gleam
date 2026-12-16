@@ -6,6 +6,7 @@
 import correio/address
 import correio/message
 import correio/mime
+import gleam/bit_array
 import gleam/int
 import gleam/io
 import gleam/list
@@ -40,7 +41,10 @@ pub fn main() {
 }
 
 fn fill(line: String) -> String {
-  string.repeat(line, mebibyte / string.byte_size(line))
+  string.repeat(
+    line,
+    mebibyte / bit_array.byte_size(bit_array.from_string(line)),
+  )
 }
 
 fn run(name: String, body: message.Body) -> Nil {

@@ -291,6 +291,8 @@ pub fn quoted_printable_lines_fit_76_characters_test() {
   |> should.equal(string.replace(body, "\n", "\r\n"))
   let assert [_, content] = string.split(text, "\r\n\r\n")
   string.split(content, "\r\n")
-  |> list.all(fn(line) { string.byte_size(line) <= 76 })
+  |> list.all(fn(line) {
+    bit_array.byte_size(bit_array.from_string(line)) <= 76
+  })
   |> should.be_true
 }

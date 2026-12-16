@@ -40,7 +40,7 @@ pub fn new(
 
 fn valid_segment(segment: String) -> Bool {
   segment != ""
-  && string.byte_size(segment) <= 64
+  && bit_array.byte_size(bit_array.from_string(segment)) <= 64
   && list.all(string.to_graphemes(segment), fn(char) {
     string.contains(
       "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",

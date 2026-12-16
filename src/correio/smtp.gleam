@@ -13,6 +13,7 @@ import correio/address
 import correio/delivery.{type Outcome}
 import correio/message.{type Limits, type Message}
 import correio/mime
+import gleam/bit_array
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -127,8 +128,8 @@ pub fn credentials(
   let valid =
     username != ""
     && password != ""
-    && string.byte_size(username) <= 4096
-    && string.byte_size(password) <= 4096
+    && bit_array.byte_size(bit_array.from_string(username)) <= 4096
+    && bit_array.byte_size(bit_array.from_string(password)) <= 4096
     && !string.contains(username, "\u{0000}")
     && !string.contains(password, "\u{0000}")
   case config.security, valid {
@@ -243,7 +244,7 @@ fn valid_client_name(name: String) -> Bool {
       }
     }
     _, _ -> {
-      let size = string.byte_size(name)
+      let size = bit_array.byte_size(bit_array.from_string(name))
       size > 0
       && size <= 255
       && !ipv4_literal(name)
@@ -256,7 +257,7 @@ fn sub_domain(label: String) -> Bool {
   let characters = string.to_graphemes(label)
   case characters, list.last(characters) {
     [first, ..], Ok(last) ->
-      string.byte_size(label) <= 63
+      bit_array.byte_size(bit_array.from_string(label)) <= 63
       && alphanumeric(first)
       && alphanumeric(last)
       && list.all(characters, fn(c) { c == "-" || alphanumeric(c) })

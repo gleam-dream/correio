@@ -298,8 +298,10 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
       list.map(v.attachments, fn(a) { a.filename }),
     ])
   let body_bytes = case v.body {
-    Text(t) | Html(t) -> string.byte_size(t)
-    Alternative(t, h) -> string.byte_size(t) + string.byte_size(h)
+    Text(t) | Html(t) -> bit_array.byte_size(bit_array.from_string(t))
+    Alternative(t, h) ->
+      bit_array.byte_size(bit_array.from_string(t))
+      + bit_array.byte_size(bit_array.from_string(h))
   }
   let attachment_bytes =
     list.fold(v.attachments, 0, fn(total, a) {
@@ -311,7 +313,9 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
   // Reserve an upper bound for base64, encoded words, parameter escaping,
   // boundaries and fixed MIME headers before allocating the serialized body.
   let metadata_bytes =
-    list.fold(header_values, 0, fn(n, v) { n + string.byte_size(v) })
+    list.fold(header_values, 0, fn(n, v) {
+      n + bit_array.byte_size(bit_array.from_string(v))
+    })
   let encoded_bound =
     2000
     + 2
@@ -332,7 +336,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
     _ ->
       case
         list.any(header_values, fn(h) {
-          string.byte_size(h) > limits.header_bytes
+          bit_array.byte_size(bit_array.from_string(h)) > limits.header_bytes
         }),
         list.any(v.attachments, fn(a) {
           bit_array.byte_size(a.bytes) > limits.attachment_bytes
