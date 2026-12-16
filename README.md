@@ -226,6 +226,17 @@ fn attempt(
 
 For Postmark, add token redaction before starting the caller-owned HTTP client. Recordings also retain message bodies and addresses unless you enable body redaction; see the [adapter README](adapters/correio_postmark/README.md) for details.
 
+## Outcomes as done, failed or uncertain
+
+A durable runtime, or any caller that records attempts at an outside effect, needs to know whether each send is done (performed, with a result), failed (certainly not performed, so trying again cannot duplicate the message) or uncertain (not known whether it was performed). Correio keeps its own `delivery.Outcome`; it maps to these three:
+
+| Delivery outcome                             | Effect outcome | Why                                                                                   |
+| -------------------------------------------- | -------------- | ------------------------------------------------------------------------------------- |
+| `Accepted(receipt)`                          | done           | The provider accepted the submission; inbox delivery is unconfirmed.                  |
+| `NotSent(failure)`                           | failed         | Submission did not occur.                                                             |
+| `Rejected(Temporary)`, `Rejected(Permanent)` | failed         | The provider refused it; the rejection class says whether trying again is worthwhile. |
+| `OutcomeUnknown`                             | uncertain      | Submission may have occurred; Correio never retries it.                               |
+
 ## Important behavior
 
 - `Accepted` means the provider accepted the submission; it does not confirm inbox delivery. SMTP and capture receipts carry the `Message-ID` header value (`receipt.message_id`) for matching later bounces and replies; it does not deduplicate sends. `OutcomeUnknown` means submission may have occurred, so do not retry it automatically.
