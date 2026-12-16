@@ -8,6 +8,7 @@ import usage/delivery_outcomes
 import usage/development_mailbox
 import usage/passwordless_memory
 import usage/passwordless_postgres
+import usage/passwordless_pure
 
 pub fn main() {
   gleeunit.main()
@@ -34,6 +35,10 @@ pub fn development_mailbox_test() {
 
 pub fn passwordless_memory_test() {
   passwordless_memory.run()
+}
+
+pub fn passwordless_pure_test() {
+  passwordless_pure.run()
 }
 
 /// Needs a disposable PostgreSQL: `scripts/with-postgres.sh gleam test`.

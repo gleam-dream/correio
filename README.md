@@ -31,6 +31,7 @@ Correio does not provide an outbox, delivery scheduler, bounce processing, inbou
 - An optional read-only HTTP handler for inspecting a capture in a development environment.
 - Magic-link and email-code challenges bound to an application subject, purpose, scope, and destination.
 - Opaque verification evidence and recovery handles for uncertain challenge operations.
+- The same challenge rules as pure functions, for a runtime that owns storage, the clock, and identifiers.
 - In-memory challenge storage or an optional PostgreSQL adapter over a caller-owned pool.
 
 ## Install
@@ -140,6 +141,43 @@ The `welcome` function in the [runnable example](apps/passwordless_demo/src/usag
 ## Passwordless verification
 
 The application supplies a stable secret of 32–4096 cryptographically random bytes across restarts and a store for its native subject type. `passwordless.issue` returns a challenge and answer; it does not send email. The application delivers the answer, verifies it with the current trusted destination, applies its own account policy, and publishes its own session. See the [memory example](apps/passwordless_demo/src/usage/passwordless_memory.gleam) for issue, verify, refusal, revocation, and recovery, or the [PostgreSQL example](apps/passwordless_demo/src/usage/passwordless_postgres.gleam) for explicit migration and cleanup.
+
+### Without a Correio store
+
+When the application's runtime already owns storage, the clock, and identifiers, such as a durable workflow engine, `correio/challenge` applies the same rules as pure functions over a challenge value. The caller supplies the identifier, answer, and time, and stores the returned challenge itself. A challenge is single use only if the caller serializes the operations on one challenge and stores the returned challenge atomically with acting on the verdict. The [pure example](apps/passwordless_demo/src/usage/passwordless_pure.gleam) also shows a retry, revocation, and refusals.
+
+<!-- prettier-ignore-start -->
+
+<!-- snips: apps/passwordless_demo/src/usage/passwordless_pure.gleam#passwordless-pure -->
+```gleam
+let assert Ok(config) = challenge.new("example-app", "login", demo_key)
+let assert Ok(config) = challenge.with_policy(config, 60_000, 3, 3_600_000)
+
+// The runtime names the challenge; the answer is generated here, but it may
+// be derived as long as it carries enough randomness.
+let assert Ok(code) = challenge.random_code(8)
+let assert Ok(issued) =
+  challenge.issue(
+    config,
+    id: "workflow-17/login",
+    subject: AccountId(42),
+    destination: "alice@example.com",
+    answer: code,
+    now: 1_000_000,
+  )
+let state = dict.from_list([#(challenge.id(issued), issued)])
+// ...the application delivers `code` itself.
+
+// Each attempt has its own command identifier. Store the returned challenge
+// atomically with acting on the verdict: that is what makes the challenge
+// single use.
+let #(state, verdict) =
+  attempt(state, config, "workflow-17/attempt-1", code, now: 1_030_000)
+let assert Ok(evidence) = verdict
+assert challenge.subject(evidence) == AccountId(42)
+```
+
+<!-- prettier-ignore-end -->
 
 ## Packages and examples
 
