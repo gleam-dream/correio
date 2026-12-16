@@ -7,6 +7,7 @@
     #no-goal(title: "Decide accounts, sessions, or permissions")[Account lookup, registration, account linking, account discovery responses, permission decisions, and session publication remain application responsibilities.]
     #invariant(title: "One command consumes a challenge", enforcement: "mechanism")[Only a confirmed atomic consumption yields verification evidence. Repeating the same recovery command can recover its receipt without authorizing a second consumption.]
     #invariant(title: "Expiry is checked at the serialization boundary", enforcement: "mechanism")[The store samples authoritative time after acquiring the challenge's serialization authority. A pre-lock clock sample cannot authorize an expired challenge.]
+    #invariant(title: "Single use depends on the caller's atomic store", enforcement: "convention")[One successful verification holds only if the caller serializes the operations on one challenge and stores the challenge each operation returns atomically with acting on its result. Two verifications applied to the same stored value, or a result acted on without storing its challenge, can each succeed. #adr(15)]
     #principle(title: "Make illegal authentication states unrepresentable")[Opaque challenge and evidence values cannot be constructed through the public API. Closed results separate refusal from infrastructure failure.]
   ])
 
@@ -36,6 +37,7 @@
     ), caption: [Issuing a challenge does not deliver it. The application composes the answer into a message with the delivery context.]), body: [
     #md-table(3, (
       [Package or module], [Owned contract], [Effect owner],
+      [correio/challenge], [Challenge rules as pure functions over a value], [The caller: storage, clock, and identifiers],
       [correio/passwordless], [Challenge generation, bindings, and evidence], [Injected semantic store],
       [correio/passwordless/store], [The challenge store port and its operation values], [Adapter authors],
       [correio/passwordless/memory], [Bounded local serialized rows], [Child of the application's supervisor],
@@ -69,6 +71,18 @@
     #behavior(title: "Wrong answers spend a bounded budget", area: "Attempt admission", level: "boundary")[#given[An active challenge has a finite #term("term-attempt-budget").] #when[Callers submit wrong answers concurrently.] #then[The store counts the failed attempts atomically.] #then[Exhaustion prevents subsequent authentication.]]
     #behavior(title: "Uncertain acknowledgement cannot mint evidence", area: "Storage recovery", level: "boundary")[#given[A challenge mutation may have committed without acknowledgement.] #when[The caller receives the uncertain result.] #then[The result carries #term("term-recovery") authority for the original command.] #then[Verification evidence is withheld until that command's consumption is confirmed.]]
     #behavior(title: "A correct answer for another destination is refused", area: "Destination binding", level: "boundary")[#given[An active challenge is bound to one destination.] #when[A caller verifies the correct answer with a different destination.] #then[Verification is refused.] #then[The challenge remains unconsumed.]]
+  ])
+
+  #section(title: "Pure challenge rules", lead: "An application whose runtime already owns storage, the clock, and identifiers applies the challenge rules directly, without a challenge store.", body: [
+    #answers(title: "Pure challenge rules",
+      responsibility: [Issue, verify, and revoke a #term("term-challenge") as a value, with the rules of the challenge service and no effects.],
+      interface: [A validated configuration of scope, purpose, signing key, and policy; issue, verify, and revoke as functions from inputs and time to a new challenge and a result; opaque challenge and #term("term-verification-evidence") values; separate, explicitly impure generation of identifiers and answers.],
+      interactions: [The caller supplies the challenge identifier, subject, destination, answer, command identity, and time, and keeps each returned challenge in its own storage. The challenge service applies the same rules through its store.],
+      invariants: [The rules are those of the challenge service and the store transitions, applied by the same code: binding, keyed verifier, constant-time proof before disclosure, attempt budget, expiry, retention, and the original receipt for a retried consuming command. Given the same key, binding, policy, identifier, answer, and time, both give the same results.],
+      failure: [Invalid configuration and invalid issue input are refused before a challenge exists. Malformed verification input is refused and changes nothing. There are no infrastructure outcomes, because there are no effects.],
+    )
+    #points([A challenge comes only from issuing one, and changes only through verification and revocation. It holds the keyed verifier of its answer, never the answer, and exposes neither.], [The caller supplies time as milliseconds since the Unix epoch, read after it holds the challenge's serialization. Issuing binds expiry and retention to that time.], [Identifiers and answers can be derived or generated. Generated ones match the challenge service: a 256-bit URL-safe identifier or magic-link answer, or an unbiased code of 6 through 10 digits. A caller that derives an answer is responsible for its randomness.], [A caller-supplied identifier is nonempty, at most 320 bytes, and free of null and line-break characters, like the bindings. A caller-supplied answer is 1 through 128 bytes.])
+    #behavior(title: "The pure rules agree with the challenge service", area: "Pure rules", level: "interface")[#given[A challenge service and a pure configuration share a key, binding, and policy.] #given[A pure challenge is issued with the service challenge's identifier, answer, and issue time.] #when[Both receive the same sequence of answers, destinations, times, and revocations.] #then[Both give the same refusals and the same evidence.]]
   ])
 
   #section(title: "Storage and runtime ownership", lead: "Adapters enforce atomic semantic operations, including time and attempt accounting, rather than exposing a generic compare-and-set as sufficient evidence.", body: [
