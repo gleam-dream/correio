@@ -1,7 +1,8 @@
 //// Apply the challenge rules without a Correio store: the application's own
 //// runtime keeps the challenge, reads the clock, and names identifiers. Here a
-//// dictionary stands in for that runtime's state, and plain integers for its
-//// clock.
+//// dictionary of stored challenges stands in for that runtime's state, and
+//// plain integers for its clock. The stored form is plain data, so a runtime
+//// that keeps its state through JSON or table columns can encode it.
 
 import correio/challenge
 import correio/passwordless/store
@@ -32,7 +33,10 @@ pub fn run() -> Nil {
       answer: code,
       now: 1_000_000,
     )
-  let state = dict.from_list([#(challenge.id(issued), issued)])
+  // Keep the plain stored form. It holds the keyed verifier of the answer,
+  // never the answer, but protect it like any challenge store's rows.
+  let state =
+    dict.from_list([#(challenge.id(issued), challenge.to_stored(issued))])
   // ...the application delivers `code` itself.
 
   // Each attempt has its own command identifier. Store the returned challenge
@@ -81,30 +85,41 @@ pub fn run() -> Nil {
       now: challenge.expires_at(link),
     )
   assert late == Error(store.WrongAnswer)
+
+  // A stored challenge read under another purpose is refused, not trusted.
+  let assert Ok(invite) = challenge.new("example-app", "invite", demo_key)
+  assert challenge.from_stored(invite, challenge.to_stored(link))
+    == Error(challenge.ForeignBinding)
   Nil
 }
 
+// snips-start: passwordless-pure-step
 /// One verification inside the runtime's serialized step: read the stored
-/// challenge, apply the rules, and keep the new challenge with the verdict.
+/// challenge back, apply the rules, and keep the new stored form with the
+/// verdict.
 fn attempt(
-  state: Dict(String, challenge.Challenge(AccountId)),
+  state: Dict(String, store.Row(AccountId)),
   config: challenge.Config,
   command: String,
   answer: String,
   now now: Int,
 ) -> #(
-  Dict(String, challenge.Challenge(AccountId)),
+  Dict(String, store.Row(AccountId)),
   Result(challenge.Verified(AccountId), store.Refusal),
 ) {
   let assert Ok(stored) = dict.get(state, "workflow-17/login")
+  // A stored value that is malformed, or was issued for another scope or
+  // purpose, is refused rather than trusted.
+  let assert Ok(current) = challenge.from_stored(config, stored)
   let #(next, verdict) =
     challenge.verify(
       config,
-      stored,
+      current,
       command:,
       destination: "alice@example.com",
       answer:,
       now:,
     )
-  #(dict.insert(state, challenge.id(next), next), verdict)
+  #(dict.insert(state, challenge.id(next), challenge.to_stored(next)), verdict)
 }
+// snips-end: passwordless-pure-step

@@ -7,6 +7,7 @@
 
 import correio/passwordless/store
 import gleam/bit_array
+import gleam/list
 import gleam/string
 
 /// A validated binding, key and policy.
@@ -73,6 +74,16 @@ pub fn valid_binding(value: String) -> Bool {
 /// A presented answer longer than 128 bytes is malformed.
 pub fn valid_answer(value: String) -> Bool {
   bit_array.byte_size(bit_array.from_string(value)) <= 128
+}
+
+/// The shape `keyed_verifier` produces: 64 uppercase hexadecimal characters.
+pub fn valid_verifier(value: String) -> Bool {
+  string.length(value) == 64
+  && string.to_utf_codepoints(value)
+  |> list.all(fn(point) {
+    let code = string.utf_codepoint_to_int(point)
+    { code >= 48 && code <= 57 } || { code >= 65 && code <= 70 }
+  })
 }
 
 pub fn valid_code_length(digits: Int) -> Bool {

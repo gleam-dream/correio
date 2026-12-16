@@ -22,9 +22,19 @@ internal module; the state transitions stay in `store.verify_row` and
 functions call.
 
 `challenge.Challenge` and `challenge.Verified` are opaque. A challenge
-comes only from `issue` and changes only through `verify` and `revoke`; its
-keyed verifier is never exposed. It wraps the store protocol's `Row` rather
-than replacing it.
+comes only from `issue` or from a checked stored form, and changes only
+through `verify` and `revoke`. It wraps the store protocol's
+`Row` rather than replacing it.
+
+A challenge is kept as plain data, and that data is the store protocol's
+`Row`: `challenge.to_stored` returns it, and `challenge.from_stored(config,
+row)` is the checked way back. `from_stored` refuses a row issued for another
+scope or purpose, a malformed identifier, destination, or verifier, expiry not
+before retention or retention longer than 30 days, attempt accounting outside
+the policy range or with malformed or repeated wrong commands, and a
+consumption that is malformed, at or after expiry, or by a command recorded as
+wrong. The stored form contains the keyed verifier of the answer, never the
+answer, so it is as sensitive as a store's rows.
 
 One successful verification holds only if the caller serializes the
 operations on one challenge and stores the challenge each operation returns
@@ -51,6 +61,12 @@ design state this obligation.
   columns. Making the opaque challenge and the row one type would break the
   PostgreSQL adapter or let any caller build a challenge with any verifier,
   so the challenge wraps the row instead.
+- A runtime that owns storage keeps its state through codecs, JSON or
+  columns, not Erlang terms, so an opaque challenge alone could not be kept.
+  `Row` is already a plain record of exactly the fields the rules need, which
+  adapters encode today, so it is the stored form; a second record would be a
+  second representation of the same data. `from_stored` keeps the opaque
+  challenge's guarantees at the point where data re-enters from storage.
 
 ## Consequences
 
@@ -60,8 +76,12 @@ design state this obligation.
   320 bytes, no null or line breaks), so it need not have the service's
   generated form. A caller-supplied answer is 1 through 128 bytes; its
   randomness is the caller's responsibility.
-- The opaque challenge has no stable encoding. A runtime that persists Erlang
-  terms can keep it as it is; storage that needs columns has no public way to
-  rebuild one.
+- Any storage can keep a challenge through its own codec for `store.Row`,
+  without a codec dependency in Correio. A change to `Row` changes the stored
+  form of both adapters and pure callers.
+- `from_stored` checks attempts against the policy range, not the current
+  policy, so changing the policy does not strand outstanding challenges.
+  It cannot check the subject or that the verifier belongs to the key; a
+  verifier made with another key simply never verifies.
 - A test drives the service and the pure functions with the same inputs and
   compares their answers.

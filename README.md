@@ -144,7 +144,7 @@ The application supplies a stable secret of 32–4096 cryptographically random b
 
 ### Without a Correio store
 
-When the application's runtime already owns storage, the clock, and identifiers, such as a durable workflow engine, `correio/challenge` applies the same rules as pure functions over a challenge value. The caller supplies the identifier, answer, and time, and stores the returned challenge itself. A challenge is single use only if the caller serializes the operations on one challenge and stores the returned challenge atomically with acting on the verdict. The [pure example](apps/passwordless_demo/src/usage/passwordless_pure.gleam) also shows a retry, revocation, and refusals.
+When the application's runtime already owns storage, the clock, and identifiers, such as a durable workflow engine, `correio/challenge` applies the same rules as pure functions over a challenge value. The caller supplies the identifier, answer, and time, and keeps each returned challenge itself as plain data: `challenge.to_stored` gives a `store.Row` that any storage can encode, and `challenge.from_stored` reads it back, refusing a malformed value or one issued for another scope or purpose. The stored form holds the keyed verifier of the answer, never the answer; protect it like a challenge store's rows. A challenge is single use only if the caller serializes the operations on one challenge and stores the returned challenge atomically with acting on the verdict. The [pure example](apps/passwordless_demo/src/usage/passwordless_pure.gleam) also shows a retry, revocation, and refusals.
 
 <!-- prettier-ignore-start -->
 
@@ -165,7 +165,10 @@ let assert Ok(issued) =
     answer: code,
     now: 1_000_000,
   )
-let state = dict.from_list([#(challenge.id(issued), issued)])
+// Keep the plain stored form. It holds the keyed verifier of the answer,
+// never the answer, but protect it like any challenge store's rows.
+let state =
+  dict.from_list([#(challenge.id(issued), challenge.to_stored(issued))])
 // ...the application delivers `code` itself.
 
 // Each attempt has its own command identifier. Store the returned challenge
@@ -175,6 +178,40 @@ let #(state, verdict) =
   attempt(state, config, "workflow-17/attempt-1", code, now: 1_030_000)
 let assert Ok(evidence) = verdict
 assert challenge.subject(evidence) == AccountId(42)
+```
+
+The step reads the stored form back, applies the rules, and stores the result:
+
+<!-- snips: apps/passwordless_demo/src/usage/passwordless_pure.gleam#passwordless-pure-step -->
+```gleam
+/// One verification inside the runtime's serialized step: read the stored
+/// challenge back, apply the rules, and keep the new stored form with the
+/// verdict.
+fn attempt(
+  state: Dict(String, store.Row(AccountId)),
+  config: challenge.Config,
+  command: String,
+  answer: String,
+  now now: Int,
+) -> #(
+  Dict(String, store.Row(AccountId)),
+  Result(challenge.Verified(AccountId), store.Refusal),
+) {
+  let assert Ok(stored) = dict.get(state, "workflow-17/login")
+  // A stored value that is malformed, or was issued for another scope or
+  // purpose, is refused rather than trusted.
+  let assert Ok(current) = challenge.from_stored(config, stored)
+  let #(next, verdict) =
+    challenge.verify(
+      config,
+      current,
+      command:,
+      destination: "alice@example.com",
+      answer:,
+      now:,
+    )
+  #(dict.insert(state, challenge.id(next), challenge.to_stored(next)), verdict)
+}
 ```
 
 <!-- prettier-ignore-end -->

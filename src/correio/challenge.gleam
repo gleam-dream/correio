@@ -35,9 +35,19 @@
 ////   `random_code` generate the same answers as the store-backed service.
 //// - Keep the key secret and stable for the lifetime of outstanding
 ////   challenges.
+////
+//// ## Keeping a challenge
+////
+//// `to_stored` gives a challenge as a plain `store.Row`: strings, integers,
+//// the subject, and a small status type, which any storage can encode.
+//// `from_stored` reads one back and refuses a value that is malformed or was
+//// issued for another scope or purpose. The stored form holds the keyed
+//// verifier of the answer, never the answer; together with the key it decides
+//// verification, so keep it as protected as a challenge store's rows.
 
 import correio/internal/challenge_core as core
 import correio/passwordless/store
+import gleam/list
 import gleam/result
 
 /// A validated scope, purpose, signing key, and policy.
@@ -52,15 +62,33 @@ pub type ConfigError {
   InvalidCodeLength
 }
 
+/// Why a stored challenge was refused.
+pub type StoredError {
+  /// Issued for another scope or purpose than the configuration's.
+  ForeignBinding
+  MalformedId
+  MalformedDestination
+  /// Not a keyed verifier: 64 uppercase hexadecimal characters.
+  MalformedVerifier
+  /// Expiry is not before retention, or retention lasts more than 30 days.
+  InconsistentTimes
+  /// Attempts or recorded wrong commands are out of bounds, malformed, or
+  /// repeated.
+  InconsistentAttempts
+  /// A consumption that is malformed, at or after expiry, or by a command
+  /// recorded as wrong.
+  InconsistentStatus
+}
+
 pub type IssueError {
   InvalidId
   InvalidDestination
   InvalidAnswer
 }
 
-/// One challenge and its state. Only `issue` creates one, and only `verify`
-/// and `revoke` change it. It holds the keyed verifier of its answer, never
-/// the answer.
+/// One challenge and its state. Only `issue` and a checked `from_stored`
+/// create one, and only `verify` and `revoke` change it. It holds the keyed
+/// verifier of its answer, never the answer.
 pub opaque type Challenge(a) {
   Challenge(row: store.Row(a))
 }
@@ -177,6 +205,60 @@ pub fn revoke(
       now,
     )
   #(Challenge(row), result)
+}
+
+/// The challenge as plain data, for the caller's storage. It contains the
+/// keyed verifier of the answer, never the answer.
+pub fn to_stored(challenge: Challenge(a)) -> store.Row(a) {
+  challenge.row
+}
+
+/// A stored challenge read back, after checking everything that can be
+/// checked without the answer: its binding to this configuration's scope and
+/// purpose, the shape of its identifier, destination, and verifier, the order
+/// of expiry and retention, its attempt accounting, and its status. Attempts
+/// are checked against the policy's range (at most 100), not the current
+/// policy, so a policy change does not strand outstanding challenges.
+pub fn from_stored(
+  config: Config,
+  stored: store.Row(a),
+) -> Result(Challenge(a), StoredError) {
+  let attempts_ok =
+    stored.attempts >= 0
+    && stored.attempts + list.length(stored.failed_commands) <= 100
+    && list.all(stored.failed_commands, core.valid_binding)
+    && list.length(list.unique(stored.failed_commands))
+    == list.length(stored.failed_commands)
+  let status_ok = case stored.status {
+    store.Spent(command, at) ->
+      core.valid_binding(command)
+      && at < stored.expires_at
+      && !list.contains(stored.failed_commands, command)
+    store.Active | store.Withdrawn | store.TimedOut -> True
+  }
+  case
+    stored.scope == config.core.scope && stored.purpose == config.core.purpose
+  {
+    False -> Error(ForeignBinding)
+    True ->
+      case
+        core.valid_binding(stored.id),
+        core.valid_binding(stored.destination),
+        core.valid_verifier(stored.verifier),
+        stored.expires_at < stored.retain_until
+        && stored.retain_until - stored.expires_at <= 2_592_000_000,
+        attempts_ok,
+        status_ok
+      {
+        False, _, _, _, _, _ -> Error(MalformedId)
+        _, False, _, _, _, _ -> Error(MalformedDestination)
+        _, _, False, _, _, _ -> Error(MalformedVerifier)
+        _, _, _, False, _, _ -> Error(InconsistentTimes)
+        _, _, _, _, False, _ -> Error(InconsistentAttempts)
+        _, _, _, _, _, False -> Error(InconsistentStatus)
+        True, True, True, True, True, True -> Ok(Challenge(stored))
+      }
+  }
 }
 
 pub fn id(challenge: Challenge(a)) -> String {

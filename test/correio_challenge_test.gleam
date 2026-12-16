@@ -314,6 +314,9 @@ pub fn the_service_and_the_pure_core_agree_test() {
     challenge.expires_at(pure)
     |> should.equal(auth.challenge_expires_at(served))
     list.fold(steps, pure, fn(pure, step) {
+      // Between steps the caller keeps only the stored form.
+      let assert Ok(pure) =
+        challenge.from_stored(config(), challenge.to_stored(pure))
       let #(now, destination, given) = step
       let given = case given {
         "right" -> right
@@ -422,3 +425,109 @@ fn clock_set(clock: Clock, now: Int) -> Nil
 
 @external(erlang, "correio_auth_test_ffi", "stop_supervisor")
 fn stop_supervisor(supervisor: process.Pid) -> Nil
+
+/// The stored form is plain data that any storage can keep, and reading it
+/// back gives a challenge that behaves exactly like the original.
+pub fn the_stored_form_round_trips_test() {
+  let #(once, _) = verify(issued(), "a", "000000", 1001)
+  let #(spent, _) = verify(once, "first", answer, 1005)
+  let #(withdrawn, _) = challenge.revoke(config(), issued(), now: 1001)
+  list.each([issued(), once, spent, withdrawn], fn(original) {
+    let stored = challenge.to_stored(original)
+    let assert Ok(restored) = challenge.from_stored(config(), stored)
+    challenge.to_stored(restored) |> should.equal(stored)
+    list.each(
+      [
+        #("first", answer, 1006),
+        #("b", answer, 1006),
+        #("c", "000000", 1006),
+        #("a", answer, 1006),
+        #("d", answer, 1010),
+        #("first", answer, 1110),
+      ],
+      fn(step) {
+        let #(command, given, now) = step
+        let #(left, left_result) = verify(original, command, given, now)
+        let #(right, right_result) = verify(restored, command, given, now)
+        challenge.to_stored(right) |> should.equal(challenge.to_stored(left))
+        right_result |> should.equal(left_result)
+      },
+    )
+  })
+}
+
+pub fn the_stored_form_carries_the_keyed_verifier_not_the_answer_test() {
+  let stored = challenge.to_stored(issued())
+  stored.id |> should.equal(id)
+  stored.subject |> should.equal(Account(7))
+  stored.scope |> should.equal("my-app")
+  stored.purpose |> should.equal("login")
+  stored.destination |> should.equal(email)
+  stored.expires_at |> should.equal(1010)
+  stored.retain_until |> should.equal(1110)
+  stored.attempts |> should.equal(2)
+  stored.status |> should.equal(store.Active)
+  stored.failed_commands |> should.equal([])
+  string.length(stored.verifier) |> should.equal(64)
+  string.contains(stored.verifier, answer) |> should.be_false
+}
+
+pub fn a_stored_form_under_another_binding_is_refused_test() {
+  let stored = challenge.to_stored(issued())
+  let assert Ok(invite) = challenge.new("my-app", "invite", key)
+  challenge.from_stored(invite, stored)
+  |> should.equal(Error(challenge.ForeignBinding))
+  let assert Ok(other_app) = challenge.new("other-app", "login", key)
+  challenge.from_stored(other_app, stored)
+  |> should.equal(Error(challenge.ForeignBinding))
+}
+
+pub fn a_malformed_stored_form_is_refused_test() {
+  let stored = challenge.to_stored(issued())
+  let #(once, _) = verify(issued(), "a", "000000", 1001)
+  let once = challenge.to_stored(once)
+  let refused = [
+    #(store.Row(..stored, id: ""), challenge.MalformedId),
+    #(store.Row(..stored, id: "a\nb"), challenge.MalformedId),
+    #(store.Row(..stored, destination: ""), challenge.MalformedDestination),
+    #(store.Row(..stored, verifier: ""), challenge.MalformedVerifier),
+    #(
+      store.Row(..stored, verifier: "right-verifier"),
+      challenge.MalformedVerifier,
+    ),
+    #(
+      store.Row(..stored, verifier: string.lowercase(stored.verifier)),
+      challenge.MalformedVerifier,
+    ),
+    #(store.Row(..stored, retain_until: 1010), challenge.InconsistentTimes),
+    #(store.Row(..stored, retain_until: 900), challenge.InconsistentTimes),
+    #(
+      store.Row(..stored, retain_until: 1010 + 2_592_000_001),
+      challenge.InconsistentTimes,
+    ),
+    #(store.Row(..stored, attempts: -1), challenge.InconsistentAttempts),
+    #(store.Row(..stored, attempts: 101), challenge.InconsistentAttempts),
+    #(store.Row(..once, attempts: 100), challenge.InconsistentAttempts),
+    #(
+      store.Row(..once, failed_commands: ["a", "a"]),
+      challenge.InconsistentAttempts,
+    ),
+    #(store.Row(..once, failed_commands: [""]), challenge.InconsistentAttempts),
+    #(
+      store.Row(..stored, status: store.Spent("first", 1010)),
+      challenge.InconsistentStatus,
+    ),
+    #(
+      store.Row(..stored, status: store.Spent("", 1005)),
+      challenge.InconsistentStatus,
+    ),
+    #(
+      store.Row(..once, status: store.Spent("a", 1005)),
+      challenge.InconsistentStatus,
+    ),
+  ]
+  list.each(refused, fn(case_) {
+    let #(stored, reason) = case_
+    challenge.from_stored(config(), stored) |> should.equal(Error(reason))
+  })
+}
