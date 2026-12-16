@@ -1,6 +1,7 @@
 //// Verify an application-native subject with the in-memory store: supervision,
 //// issue, verify, refusals, revocation and recovery of an unknown outcome.
 
+import correio/challenge
 import correio/passwordless
 import correio/passwordless/memory
 import correio/passwordless/store
@@ -36,26 +37,28 @@ pub fn run() -> Nil {
   // The store runs under the application's supervisor and is reached through
   // a name created once at start-up. A restarted store is empty.
   let challenges = process.new_name("example_app_challenges")
-  let assert Ok(config) = memory.new(challenges, 1000)
+  let assert Ok(store_config) = memory.new(challenges, 1000)
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
-    |> supervisor.add(memory.supervised(config))
+    |> supervisor.add(memory.supervised(store_config))
     |> supervisor.start
-  let assert Ok(auth) =
-    passwordless.new(memory.store(challenges), "example-app", "login", demo_key)
-  let assert Ok(auth) = passwordless.with_policy(auth, 60_000, 3, 3_600_000)
+  // The challenge rules are configured once, in `correio/challenge`; the
+  // service applies them through the store.
+  let assert Ok(config) = challenge.new("example-app", "login", demo_key)
+  let assert Ok(config) = challenge.with_policy(config, 60_000, 3, 3_600_000)
+  let auth = passwordless.new(memory.store(challenges), config)
   // snips-end: passwordless-service
 
   // Issuing does not send email. The application delivers the answer itself.
-  let assert Ok(challenge) =
+  let assert Ok(issued) =
     passwordless.issue(
       auth,
       AccountId(42),
       "alice@example.com",
       passwordless.EmailCode(8),
     )
-  let id = passwordless.challenge_id(challenge)
-  let answer = passwordless.challenge_answer(challenge)
+  let id = challenge.id(issued.challenge)
+  let answer = issued.answer
 
   // A wrong answer or a changed destination is refused with a typed reason.
   assert_refused(
@@ -71,13 +74,13 @@ pub fn run() -> Nil {
   // own account policy and publishes its own session.
   let assert Ok(evidence) =
     passwordless.verify(auth, id, "alice@example.com", answer)
-  assert passwordless.subject(evidence) == AccountId(42)
-  assert passwordless.destination(evidence) == "alice@example.com"
-  assert passwordless.scope(evidence) == "example-app"
-  assert passwordless.purpose(evidence) == "login"
+  assert challenge.subject(evidence) == AccountId(42)
+  assert challenge.destination(evidence) == "alice@example.com"
+  assert challenge.scope(evidence) == "example-app"
+  assert challenge.purpose(evidence) == "login"
   // Use the verification id as the idempotency identity if publishing a
   // session fails and must be retried with the retained evidence.
-  assert passwordless.verification_id(evidence) != ""
+  assert challenge.verification_id(evidence) != ""
 
   // A challenge is single use.
   assert_refused(
@@ -99,35 +102,24 @@ pub fn run() -> Nil {
       "bob@example.com",
       passwordless.MagicLink,
     )
-  let link_id = passwordless.challenge_id(link)
+  let link_id = challenge.id(link.challenge)
   let assert Ok(Nil) = passwordless.revoke(auth, link_id)
   assert_refused(
-    passwordless.verify(
-      auth,
-      link_id,
-      "bob@example.com",
-      passwordless.challenge_answer(link),
-    ),
+    passwordless.verify(auth, link_id, "bob@example.com", link.answer),
     store.Revoked,
   )
 
   // Configuration errors are typed: a short key is never accepted.
-  assert passwordless.new(memory.store(challenges), "example-app", "login", <<
-      1,
-      2,
-      3,
-    >>)
-    |> is_weak_key
+  assert challenge.new("example-app", "login", <<1, 2, 3>>)
+    == Error(challenge.WeakKey)
 
   // An unknown outcome carries a recovery handle. Resolve the original
   // operation through the same authority; never repeat it blindly.
   let lost = process.new_subject()
-  let assert Ok(recovering) =
+  let recovering =
     passwordless.new(
       losing_first_acknowledgement(memory.store(challenges), lost),
-      "example-app",
-      "login",
-      demo_key,
+      config,
     )
   let assert Ok(pending) =
     passwordless.issue(
@@ -140,18 +132,18 @@ pub fn run() -> Nil {
   let assert Error(passwordless.VerifyUnknown(recovery)) =
     passwordless.verify(
       recovering,
-      passwordless.challenge_id(pending),
+      challenge.id(pending.challenge),
       "carol@example.com",
-      passwordless.challenge_answer(pending),
+      pending.answer,
     )
   let assert Ok(recovered) = passwordless.recover_verify(recovery)
-  assert passwordless.subject(recovered) == AccountId(9)
+  assert challenge.subject(recovered) == AccountId(9)
   Nil
 }
 
 fn assert_refused(
   result: Result(
-    passwordless.Verified(AccountId),
+    challenge.Verified(AccountId),
     passwordless.VerifyError(AccountId),
   ),
   reason: store.Refusal,
@@ -162,14 +154,5 @@ fn assert_refused(
       Nil
     }
     _ -> panic as "expected a refusal"
-  }
-}
-
-fn is_weak_key(
-  result: Result(passwordless.Service(AccountId), passwordless.ConfigError),
-) -> Bool {
-  case result {
-    Error(passwordless.WeakKey) -> True
-    _ -> False
   }
 }

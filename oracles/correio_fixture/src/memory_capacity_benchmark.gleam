@@ -4,6 +4,7 @@
 //// infrastructure failure: it is counted, and the command fails after every
 //// case has printed its line.
 
+import correio/challenge
 import correio/passwordless
 import correio/passwordless/memory
 import correio/passwordless/store
@@ -79,11 +80,10 @@ fn run(
       memory.supervised(memory.with_clock(config, fn() { clock_get(clock) })),
     )
     |> supervisor.start
-  let assert Ok(service) =
-    passwordless.new(memory.store(challenges), "benchmark", "login", key)
+  let assert Ok(rules) = challenge.new("benchmark", "login", key)
   // Validity 100 s, retention 1 day, on the injected millisecond clock.
-  let assert Ok(service) =
-    passwordless.with_policy(service, 100_000, 5, 86_400_000)
+  let assert Ok(rules) = challenge.with_policy(rules, 100_000, 5, 86_400_000)
+  let service = passwordless.new(memory.store(challenges), rules)
   let operation = prepare(clock, service)
   let observed =
     list.repeat(Nil, samples)

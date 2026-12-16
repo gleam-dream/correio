@@ -149,7 +149,7 @@ The `welcome` function in the [runnable example](apps/passwordless_demo/src/usag
 
 ## Passwordless verification
 
-The application supplies a stable secret of 32–4096 cryptographically random bytes across restarts and a store for its native subject type. `passwordless.issue` returns a challenge and answer; it does not send email. The application delivers the answer, verifies it with the current trusted destination, applies its own account policy, and publishes its own session. See the [memory example](apps/passwordless_demo/src/usage/passwordless_memory.gleam) for issue, verify, refusal, revocation, and recovery, or the [PostgreSQL example](apps/passwordless_demo/src/usage/passwordless_postgres.gleam) for explicit migration and cleanup.
+The application supplies a stable secret of 32–4096 cryptographically random bytes across restarts and a store for its native subject type. The service is a layer over `correio/challenge`: it is built from a `challenge.Config`, and its challenges and evidence are that module's values. `passwordless.issue` returns the challenge with its answer and issue time; it does not send email. The application delivers the answer, verifies it with the current trusted destination, applies its own account policy, and publishes its own session. See the [memory example](apps/passwordless_demo/src/usage/passwordless_memory.gleam) for issue, verify, refusal, revocation, and recovery, or the [PostgreSQL example](apps/passwordless_demo/src/usage/passwordless_postgres.gleam) for explicit migration and cleanup.
 
 ### Without a Correio store
 

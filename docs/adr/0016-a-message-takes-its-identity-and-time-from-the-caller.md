@@ -25,8 +25,8 @@ without them cannot be built.
 - `delivery.Receipt.message_id` is a `String`, the message's own `Message-ID`.
   No adapter invents one. The Postmark adapter passes it in the request's
   `Headers`, which Postmark keeps.
-- `passwordless.challenge_issued_at` exposes the store time at which a
-  challenge was issued, kept across issue recovery, so the challenge mail can
+- An issued challenge (`passwordless.Issued`, field `issued_at`) carries the
+  store time at which it was issued, kept across issue recovery, so the challenge mail can
   take the challenge identifier as its identity and the issue time as its
   date.
 

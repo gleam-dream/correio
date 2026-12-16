@@ -4,8 +4,9 @@
 //// clock, and identifiers, such as a durable workflow engine. It performs no
 //// I/O: the caller supplies the challenge identifier, the answer, the subject,
 //// and the current time, and keeps the returned challenge wherever it keeps
-//// its own state. `correio/passwordless` applies the same rules through an
-//// injected store.
+//// its own state. `correio/passwordless` is a layer over these functions: it
+//// generates identifiers and answers, reads the time from an injected store,
+//// and lets the store hold and serialize the challenge.
 ////
 //// ```gleam
 //// let assert Ok(config) = challenge.new("my-app", "login", key)
@@ -45,14 +46,22 @@
 //// verifier of the answer, never the answer; together with the key it decides
 //// verification, so keep it as protected as a challenge store's rows.
 
-import correio/internal/challenge_core as core
 import correio/passwordless/store
+import gleam/bit_array
 import gleam/list
 import gleam/result
+import gleam/string
 
 /// A validated scope, purpose, signing key, and policy.
 pub opaque type Config {
-  Config(core: core.Config)
+  Config(
+    scope: String,
+    purpose: String,
+    key: BitArray,
+    ttl_ms: Int,
+    attempts: Int,
+    retention_ms: Int,
+  )
 }
 
 pub type ConfigError {
@@ -107,9 +116,14 @@ pub fn new(
   purpose: String,
   key: BitArray,
 ) -> Result(Config, ConfigError) {
-  core.new(scope, purpose, key)
-  |> result.map(Config)
-  |> result.map_error(config_error)
+  case
+    valid_binding(scope) && valid_binding(purpose),
+    bit_size(key) >= 256 && bit_size(key) <= 32_768 && bit_size(key) % 8 == 0
+  {
+    False, _ -> Error(InvalidBinding)
+    _, False -> Error(WeakKey)
+    True, True -> Ok(Config(scope, purpose, key, 600_000, 5, 86_400_000))
+  }
 }
 
 /// Milliseconds. TTL is bounded at 24h, attempts at 100, retention at 30 days.
@@ -119,9 +133,17 @@ pub fn with_policy(
   max_attempts: Int,
   retention_ms: Int,
 ) -> Result(Config, ConfigError) {
-  core.with_policy(config.core, ttl_ms, max_attempts, retention_ms)
-  |> result.map(Config)
-  |> result.map_error(config_error)
+  case
+    ttl_ms > 0
+    && ttl_ms <= 86_400_000
+    && max_attempts > 0
+    && max_attempts <= 100
+    && retention_ms > 0
+    && retention_ms <= 2_592_000_000
+  {
+    True -> Ok(Config(..config, ttl_ms:, attempts: max_attempts, retention_ms:))
+    False -> Error(InvalidPolicy)
+  }
 }
 
 /// A new active challenge. Nothing is read from the clock or generated: the
@@ -137,16 +159,27 @@ pub fn issue(
   now now: Int,
 ) -> Result(Challenge(a), IssueError) {
   case
-    core.valid_binding(id),
-    core.valid_binding(destination),
-    answer != "" && core.valid_answer(answer)
+    valid_binding(id),
+    valid_binding(destination),
+    answer != "" && valid_answer(answer)
   {
     False, _, _ -> Error(InvalidId)
     _, False, _ -> Error(InvalidDestination)
     _, _, False -> Error(InvalidAnswer)
     True, True, True ->
-      core.issue_command(config.core, id, subject, destination, answer, now, "")
-      |> store.issued
+      store.Row(
+        id:,
+        subject:,
+        scope: config.scope,
+        purpose: config.purpose,
+        destination:,
+        verifier: verifier(config, id, destination, answer),
+        expires_at: now + config.ttl_ms,
+        retain_until: now + config.ttl_ms + config.retention_ms,
+        attempts: config.attempts,
+        status: store.Active,
+        failed_commands: [],
+      )
       |> Challenge
       |> Ok
   }
@@ -168,21 +201,9 @@ pub fn verify(
   answer answer: String,
   now now: Int,
 ) -> #(Challenge(a), Result(Verified(a), store.Refusal)) {
-  case
-    core.valid_binding(command)
-    && core.valid_binding(destination)
-    && core.valid_answer(answer)
-  {
-    False -> #(challenge, Error(store.Malformed))
-    True -> {
-      let request =
-        core.verify_command(
-          config.core,
-          challenge.row.id,
-          command,
-          destination,
-          answer,
-        )
+  case verify_command(config, challenge.row.id, command, destination, answer) {
+    Error(refusal) -> #(challenge, Error(refusal))
+    Ok(request) -> {
       let #(row, result) = store.verify_row(challenge.row, request, now)
       #(Challenge(row), result.map(result, Verified))
     }
@@ -201,7 +222,7 @@ pub fn revoke(
   let #(row, result) =
     store.revoke_row(
       challenge.row,
-      core.revoke_command(config.core, challenge.row.id),
+      revoke_command(config, challenge.row.id),
       now,
     )
   #(Challenge(row), result)
@@ -226,25 +247,23 @@ pub fn from_stored(
   let attempts_ok =
     stored.attempts >= 0
     && stored.attempts + list.length(stored.failed_commands) <= 100
-    && list.all(stored.failed_commands, core.valid_binding)
+    && list.all(stored.failed_commands, valid_binding)
     && list.length(list.unique(stored.failed_commands))
     == list.length(stored.failed_commands)
   let status_ok = case stored.status {
     store.Spent(command, at) ->
-      core.valid_binding(command)
+      valid_binding(command)
       && at < stored.expires_at
       && !list.contains(stored.failed_commands, command)
     store.Active | store.Withdrawn | store.TimedOut -> True
   }
-  case
-    stored.scope == config.core.scope && stored.purpose == config.core.purpose
-  {
+  case stored.scope == config.scope && stored.purpose == config.purpose {
     False -> Error(ForeignBinding)
     True ->
       case
-        core.valid_binding(stored.id),
-        core.valid_binding(stored.destination),
-        core.valid_verifier(stored.verifier),
+        valid_binding(stored.id),
+        valid_binding(stored.destination),
+        valid_verifier(stored.verifier),
         stored.expires_at < stored.retain_until
         && stored.retain_until - stored.expires_at <= 2_592_000_000,
         attempts_ok,
@@ -302,26 +321,115 @@ pub fn verification_id(evidence: Verified(a)) -> String {
 
 /// Impure: 256 bits of cryptographic randomness, URL-safe.
 pub fn random_id() -> String {
-  core.random_token()
+  random_bytes_token()
 }
 
 /// Impure: a magic-link answer of 256 bits of cryptographic randomness.
 pub fn random_token() -> String {
-  core.random_token()
+  random_bytes_token()
 }
 
 /// Impure: an unbiased email code of 6 through 10 digits.
 pub fn random_code(digits: Int) -> Result(String, ConfigError) {
-  case core.valid_code_length(digits) {
-    True -> Ok(core.random_code(digits))
+  case digits >= 6 && digits <= 10 {
+    True -> Ok(random_digits(digits))
     False -> Error(InvalidCodeLength)
   }
 }
 
-fn config_error(invalid: core.Invalid) -> ConfigError {
-  case invalid {
-    core.Binding -> InvalidBinding
-    core.Key -> WeakKey
-    core.Policy -> InvalidPolicy
+// Below the public surface: what `correio/passwordless` needs to apply these
+// rules through a store that holds and serializes the challenge. The store
+// applies `store.verify_row` and `store.revoke_row` to its locked row, the
+// same transitions `verify` and `revoke` apply to a value.
+
+/// The store command for one verification attempt on challenge `id`, or
+/// `Malformed` for input `verify` would refuse.
+@internal
+pub fn verify_command(
+  config: Config,
+  id: String,
+  command: String,
+  destination: String,
+  answer: String,
+) -> Result(store.Verify, store.Refusal) {
+  case
+    valid_binding(command) && valid_binding(destination) && valid_answer(answer)
+  {
+    False -> Error(store.Malformed)
+    True ->
+      Ok(store.Verify(
+        id:,
+        command:,
+        scope: config.scope,
+        purpose: config.purpose,
+        destination:,
+        verifier: verifier(config, id, destination, answer),
+      ))
   }
 }
+
+/// The store command that revokes challenge `id`.
+@internal
+pub fn revoke_command(config: Config, id: String) -> store.Revoke {
+  store.Revoke(id:, scope: config.scope, purpose: config.purpose)
+}
+
+/// Evidence from a consumption the store confirmed.
+@internal
+pub fn verified(receipt: store.Receipt(a)) -> Verified(a) {
+  Verified(receipt)
+}
+
+/// Nonempty, at most 320 bytes, and free of line breaks and null characters.
+fn valid_binding(value: String) -> Bool {
+  let size = bit_array.byte_size(bit_array.from_string(value))
+  size > 0
+  && size <= 320
+  && !string.contains(value, "\r")
+  && !string.contains(value, "\n")
+  && !string.contains(value, "\u{0000}")
+}
+
+/// A presented answer longer than 128 bytes is malformed.
+fn valid_answer(value: String) -> Bool {
+  bit_array.byte_size(bit_array.from_string(value)) <= 128
+}
+
+/// The shape `keyed_verifier` produces: 64 uppercase hexadecimal characters.
+fn valid_verifier(value: String) -> Bool {
+  string.length(value) == 64
+  && string.to_utf_codepoints(value)
+  |> list.all(fn(point) {
+    let code = string.utf_codepoint_to_int(point)
+    { code >= 48 && code <= 57 } || { code >= 65 && code <= 70 }
+  })
+}
+
+fn verifier(
+  config: Config,
+  id: String,
+  destination: String,
+  answer: String,
+) -> String {
+  // Stable verifier domain: package renaming must preserve outstanding answers.
+  keyed_verifier(config.key, [
+    "ecarta-passwordless-v1",
+    config.scope,
+    config.purpose,
+    id,
+    destination,
+    answer,
+  ])
+}
+
+@external(erlang, "correio_auth_ffi", "random_token")
+fn random_bytes_token() -> String
+
+@external(erlang, "correio_auth_ffi", "random_code")
+fn random_digits(digits: Int) -> String
+
+@external(erlang, "correio_auth_ffi", "keyed_verifier")
+fn keyed_verifier(key: BitArray, fields: List(String)) -> String
+
+@external(erlang, "erlang", "bit_size")
+fn bit_size(value: BitArray) -> Int

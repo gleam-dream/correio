@@ -1,36 +1,41 @@
 //// Independent passwordless evidence. Applications own delivery and sessions.
 ////
-//// The service applies the rules of `correio/challenge` through an injected
-//// store, which serializes each challenge and reads the clock. An application
-//// whose runtime already owns storage, the clock, and identifiers can apply
-//// the same rules directly with `correio/challenge`.
+//// The service is a layer over `correio/challenge`. It is built from a
+//// `challenge.Config`, issues through `challenge.issue`, and returns
+//// `challenge.Challenge` and `challenge.Verified` values. What it adds is the
+//// effects: it generates identifiers and answers, and an injected store holds
+//// each challenge's stored form, serializes its operations, reads the clock,
+//// and applies the same transitions. An application whose runtime already owns
+//// storage, the clock, and identifiers uses `correio/challenge` directly.
 
-import correio/internal/challenge_core as core
+import correio/challenge
 import correio/passwordless/store
 import gleam/result
 
+/// A challenge configuration over the store that holds its challenges.
 pub opaque type Service(a) {
-  Service(store: store.Store(a), config: core.Config)
+  Service(store: store.Store(a), config: challenge.Config)
 }
 
-pub type ConfigError {
-  InvalidBinding
-  WeakKey
-  InvalidPolicy
-  InvalidCodeLength
-}
-
+/// How the service generates the answer.
 pub type Method {
   MagicLink
   EmailCode(digits: Int)
 }
 
-pub opaque type Challenge(a) {
-  Challenge(row: store.Row(a), answer: String, issued_at: Int)
-}
-
-pub opaque type Verified(a) {
-  Verified(receipt: store.Receipt(a))
+/// An issued challenge with what the application needs to deliver it.
+pub type Issued(a) {
+  Issued(
+    challenge: challenge.Challenge(a),
+    /// The secret answer, for explicit delivery only. Do not log it.
+    answer: String,
+    /// The store's time when the challenge was issued, in milliseconds since
+    /// the Unix epoch. A recovered issue keeps the time of the original
+    /// attempt. Use it, with the challenge identifier, as the time and
+    /// identity of the mail that delivers the challenge, so a resent mail is
+    /// the same message.
+    issued_at: Int,
+  )
 }
 
 pub opaque type IssueRecovery(a) {
@@ -51,7 +56,10 @@ pub opaque type RevokeRecovery(a) {
 }
 
 pub type IssueError(a) {
-  InvalidIssue(ConfigError)
+  /// The method asks for a code length outside 6 through 10 digits.
+  InvalidMethod(challenge.ConfigError)
+  /// `challenge.issue` refused the input.
+  InvalidIssue(challenge.IssueError)
   IssueFailed(store.Fault)
   IssueUnknown(IssueRecovery(a))
 }
@@ -68,123 +76,114 @@ pub type RevokeError(a) {
   RevokeUnknown(RevokeRecovery(a))
 }
 
-/// The key must contain at least 32 cryptographically random bytes. Keep it
-/// stable across service instances that share a store and its retained rows.
-pub fn new(
-  store: store.Store(a),
-  scope: String,
-  purpose: String,
-  key: BitArray,
-) -> Result(Service(a), ConfigError) {
-  core.new(scope, purpose, key)
-  |> result.map(Service(store, _))
-  |> result.map_error(config_error)
+/// Keep the configuration's key stable across service instances that share a
+/// store and its retained rows.
+pub fn new(store: store.Store(a), config: challenge.Config) -> Service(a) {
+  Service(store, config)
 }
 
-/// Milliseconds. TTL is bounded at 24h, attempts at 100, retention at 30 days.
-pub fn with_policy(
-  service: Service(a),
-  ttl_ms: Int,
-  max_attempts: Int,
-  retention_ms: Int,
-) -> Result(Service(a), ConfigError) {
-  core.with_policy(service.config, ttl_ms, max_attempts, retention_ms)
-  |> result.map(fn(config) { Service(..service, config:) })
-  |> result.map_error(config_error)
-}
-
+/// Generates the identifier and answer, reads the store's time, applies
+/// `challenge.issue`, and inserts the resulting row.
 pub fn issue(
   service: Service(a),
   subject: a,
   destination: String,
   method: Method,
-) -> Result(Challenge(a), IssueError(a)) {
-  use _ <- result.try(case core.valid_binding(destination) {
-    True -> Ok(Nil)
-    False -> Error(InvalidIssue(InvalidBinding))
-  })
+) -> Result(Issued(a), IssueError(a)) {
   use answer <- result.try(case method {
-    MagicLink -> Ok(core.random_token())
+    MagicLink -> Ok(challenge.random_token())
     EmailCode(digits) ->
-      case core.valid_code_length(digits) {
-        True -> Ok(core.random_code(digits))
-        False -> Error(InvalidIssue(InvalidCodeLength))
-      }
+      challenge.random_code(digits) |> result.map_error(InvalidMethod)
   })
   use instant <- result.try(
     service.store.now() |> result.map_error(IssueFailed),
   )
-  let command =
-    core.issue_command(
+  use issued <- result.try(
+    challenge.issue(
       service.config,
-      core.random_token(),
-      subject,
-      destination,
-      answer,
-      instant.milliseconds,
-      instant.incarnation,
+      id: challenge.random_id(),
+      subject:,
+      destination:,
+      answer:,
+      now: instant.milliseconds,
+    )
+    |> result.map_error(InvalidIssue),
+  )
+  let row = challenge.to_stored(issued)
+  let command =
+    store.Issue(
+      id: row.id,
+      subject: row.subject,
+      scope: row.scope,
+      purpose: row.purpose,
+      destination: row.destination,
+      verifier: row.verifier,
+      expires_at: row.expires_at,
+      retain_until: row.retain_until,
+      attempts: row.attempts,
+      incarnation: instant.incarnation,
     )
   recover_issue(IssueRecovery(service, command, answer, instant.milliseconds))
 }
 
 pub fn recover_issue(
   recovery: IssueRecovery(a),
-) -> Result(Challenge(a), IssueError(a)) {
+) -> Result(Issued(a), IssueError(a)) {
   case recovery.service.store.issue(recovery.command) {
-    Ok(row) -> Ok(Challenge(row, recovery.answer, recovery.issued_at))
+    Ok(row) ->
+      case challenge.from_stored(recovery.service.config, row) {
+        Ok(issued) -> Ok(Issued(issued, recovery.answer, recovery.issued_at))
+        Error(_) -> Error(IssueFailed(store.IncompatibleData))
+      }
     Error(store.Unknown) -> Error(IssueUnknown(recovery))
     Error(error) -> Error(IssueFailed(error))
   }
 }
 
-/// Destination must be the current trusted application-selected value. Exact
-/// comparison is intentional; this module does not normalize email addresses.
+/// Applies `challenge.verify` to the stored challenge `id` under the store's
+/// serialization. Destination must be the current trusted
+/// application-selected value. Exact comparison is intentional; this module
+/// does not normalize email addresses.
 pub fn verify(
   service: Service(a),
   id: String,
   destination: String,
   answer: String,
-) -> Result(Verified(a), VerifyError(a)) {
+) -> Result(challenge.Verified(a), VerifyError(a)) {
+  use <- refuse_malformed(id, Refused)
   case
-    core.valid_id(id)
-    && core.valid_binding(destination)
-    && core.valid_answer(answer)
+    challenge.verify_command(
+      service.config,
+      id,
+      challenge.random_id(),
+      destination,
+      answer,
+    )
   {
-    False -> Error(Refused(store.Malformed))
-    True ->
-      recover_verify(VerifyRecovery(
-        service,
-        core.verify_command(
-          service.config,
-          id,
-          core.random_token(),
-          destination,
-          answer,
-        ),
-      ))
+    Error(refusal) -> Error(Refused(refusal))
+    Ok(command) -> recover_verify(VerifyRecovery(service, command))
   }
 }
 
 pub fn recover_verify(
   recovery: VerifyRecovery(a),
-) -> Result(Verified(a), VerifyError(a)) {
+) -> Result(challenge.Verified(a), VerifyError(a)) {
   case recovery.service.store.verify(recovery.command) {
-    Ok(Ok(receipt)) -> Ok(Verified(receipt))
+    Ok(Ok(receipt)) -> Ok(challenge.verified(receipt))
     Ok(Error(reason)) -> Error(Refused(reason))
     Error(store.Unknown) -> Error(VerifyUnknown(recovery))
     Error(error) -> Error(VerifyFailed(error))
   }
 }
 
+/// Applies `challenge.revoke` to the stored challenge `id` under the store's
+/// serialization.
 pub fn revoke(service: Service(a), id: String) -> Result(Nil, RevokeError(a)) {
-  case core.valid_id(id) {
-    False -> Error(RevokeRefused(store.Malformed))
-    True ->
-      recover_revoke(RevokeRecovery(
-        service,
-        core.revoke_command(service.config, id),
-      ))
-  }
+  use <- refuse_malformed(id, RevokeRefused)
+  recover_revoke(RevokeRecovery(
+    service,
+    challenge.revoke_command(service.config, id),
+  ))
 }
 
 pub fn recover_revoke(
@@ -197,56 +196,16 @@ pub fn recover_revoke(
   }
 }
 
-pub fn challenge_id(challenge: Challenge(a)) -> String {
-  challenge.row.id
-}
-
-/// Secret projection for explicit delivery only. Do not log this value.
-pub fn challenge_answer(challenge: Challenge(a)) -> String {
-  challenge.answer
-}
-
-pub fn challenge_expires_at(challenge: Challenge(a)) -> Int {
-  challenge.row.expires_at
-}
-
-/// The store's time when the challenge was issued, in milliseconds since the
-/// Unix epoch. A recovered issue keeps the time of the original attempt. Use
-/// it, with the challenge identifier, as the time and identity of the mail
-/// that delivers the challenge, so a resent mail is the same message.
-pub fn challenge_issued_at(challenge: Challenge(a)) -> Int {
-  challenge.issued_at
-}
-
-pub fn subject(evidence: Verified(a)) -> a {
-  evidence.receipt.row.subject
-}
-
-pub fn destination(evidence: Verified(a)) -> String {
-  evidence.receipt.row.destination
-}
-
-pub fn scope(evidence: Verified(a)) -> String {
-  evidence.receipt.row.scope
-}
-
-pub fn purpose(evidence: Verified(a)) -> String {
-  evidence.receipt.row.purpose
-}
-
-pub fn authenticated_at(evidence: Verified(a)) -> Int {
-  evidence.receipt.authenticated_at
-}
-
-pub fn verification_id(evidence: Verified(a)) -> String {
-  evidence.receipt.row.id
-}
-
-fn config_error(invalid: core.Invalid) -> ConfigError {
-  case invalid {
-    core.Binding -> InvalidBinding
-    core.Key -> WeakKey
-    core.Policy -> InvalidPolicy
+/// The service only issues identifiers of `challenge.random_id`'s form, so
+/// any other identifier is refused before the store is reached.
+fn refuse_malformed(
+  id: String,
+  refused: fn(store.Refusal) -> e,
+  next: fn() -> Result(t, e),
+) -> Result(t, e) {
+  case valid_id(id) {
+    True -> next()
+    False -> Error(refused(store.Malformed))
   }
 }
 
@@ -254,7 +213,7 @@ fn config_error(invalid: core.Invalid) -> ConfigError {
 /// can reveal keys, answers, subjects, and recovery commands.
 pub fn describe_issue_error(error: IssueError(a)) -> String {
   case error {
-    InvalidIssue(_) -> "invalid challenge configuration"
+    InvalidMethod(_) | InvalidIssue(_) -> "invalid challenge configuration"
     IssueFailed(reason) -> describe_fault(reason)
     IssueUnknown(_) ->
       "challenge issuance outcome unknown; retain recovery handle"
@@ -300,3 +259,6 @@ fn describe_refusal(refusal: store.Refusal) -> String {
     store.Malformed -> "challenge input malformed"
   }
 }
+
+@external(erlang, "correio_auth_ffi", "valid_id")
+fn valid_id(value: String) -> Bool

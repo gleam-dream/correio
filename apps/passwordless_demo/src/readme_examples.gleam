@@ -2,6 +2,7 @@
 
 import correio/address
 import correio/capture
+import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless
@@ -43,9 +44,8 @@ pub fn service(key: BitArray) {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(config))
     |> supervisor.start
-  let assert Ok(auth) =
-    passwordless.new(memory.store(challenges), "example-app", "login", key)
-  auth
+  let assert Ok(rules) = challenge.new("example-app", "login", key)
+  passwordless.new(memory.store(challenges), rules)
 }
 
 /// Application callback receives the injected capture sender.

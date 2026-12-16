@@ -14,12 +14,33 @@ nothing, and touch no store. Generation is separate and explicitly impure
 (`random_id`, `random_token`, `random_code`), so a caller can derive or
 generate identifiers and answers.
 
-The store-backed `correio/passwordless` service is unchanged for its users
-and applies the same rules. Input and policy bounds, the keyed verifier with
-its stable domain, and the construction of store commands live once, in an
-internal module; the state transitions stay in `store.verify_row` and
-`store.revoke_row`, which adapters already apply and which the pure
-functions call.
+There is one path through the rules. The store-backed `correio/passwordless`
+service is a layer over `correio/challenge` and has no vocabulary of its own
+for what the pure module names:
+
+- A service is built from a store and a `challenge.Config`; configuration and
+  its errors are `challenge.new`, `challenge.with_policy`, and
+  `challenge.ConfigError`.
+- `passwordless.issue` generates the identifier and answer with
+  `challenge.random_id`, `challenge.random_token`, and `challenge.random_code`,
+  reads the store's time, applies `challenge.issue`, and inserts the row
+  `challenge.to_stored` gives. The row the store returns comes back through
+  `challenge.from_stored`. It returns `passwordless.Issued`: the
+  `challenge.Challenge`, its answer, and its issue time, the three things the
+  application needs to deliver it.
+- `passwordless.verify` and `passwordless.revoke` build their store commands
+  from the configuration with the same functions `challenge.verify` and
+  `challenge.revoke` use, and a confirmed consumption is a
+  `challenge.Verified`. The store applies `store.verify_row` and
+  `store.revoke_row` to its locked row, the transitions the pure functions
+  apply to a value.
+
+The service keeps only what the pure module cannot have: the store, the
+answer generation method, infrastructure faults, unknown outcomes, and their
+recovery handles. The pieces the service needs and the public surface does
+not offer, the store commands for one configuration and evidence from a
+store's receipt, are `@internal` functions of `correio/challenge`: hidden
+from the documentation and not for applications. No internal module remains.
 
 `challenge.Challenge` and `challenge.Verified` are opaque. A challenge
 comes only from `issue` or from a checked stored form, and changes only
@@ -70,8 +91,13 @@ design state this obligation.
 
 ## Consequences
 
-- Existing users of `correio/passwordless` and adapters of the store port
-  see no change in API or behaviour.
+- Adapters of the store port see no change. Users of `correio/passwordless`
+  see no change in behaviour, stored rows, or the verifier domain; they build
+  the service from a `challenge.Config` and read issued challenges and
+  evidence through `correio/challenge`. `docs/MIGRATION.md` lists each
+  renamed function and type.
+- A store that returns a row `challenge.from_stored` refuses fails issuance
+  as incompatible data.
 - A caller-supplied identifier follows the binding bounds (nonempty, at most
   320 bytes, no null or line breaks), so it need not have the service's
   generated form. A caller-supplied answer is 1 through 128 bytes; its
@@ -85,3 +111,17 @@ design state this obligation.
   verifier made with another key simply never verifies.
 - A test drives the service and the pure functions with the same inputs and
   compares their answers.
+
+## Alternatives considered
+
+- Keeping a parallel `Challenge`, `Verified`, `ConfigError`, `new`, and
+  `with_policy` in `correio/passwordless` over a hidden shared core. It kept
+  the service's API unchanged but gave every concept two public names and two
+  definitions that could drift. Rejected: the runtime is a layer over the
+  pure functions.
+- Making the store run `challenge.verify` itself. It would change the store
+  port, which adapters released against earlier versions implement, for no
+  change in behaviour: the port already applies the same transitions.
+- Public constructors for store commands and for evidence from a receipt.
+  They would let any caller mint `challenge.Verified` from a receipt it built,
+  and widen the pure module for the service's sake alone.

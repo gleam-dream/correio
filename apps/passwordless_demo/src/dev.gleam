@@ -1,5 +1,6 @@
 //// Run with `gleam run -m dev`. This local-only example stores all state in memory.
 
+import correio/challenge
 import correio/passwordless
 import correio/passwordless/memory
 import gleam/erlang/process
@@ -14,10 +15,11 @@ pub fn main() {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(config))
     |> supervisor.start
-  let assert Ok(service) =
-    passwordless.new(memory.store(challenges), "local-demo", "login", <<
+  let assert Ok(rules) =
+    challenge.new("local-demo", "login", <<
       "local-development-key-not-for-production":utf8,
     >>)
+  let service = passwordless.new(memory.store(challenges), rules)
   let assert Ok(app) = passwordless_demo.start_with_mailbox(service)
   io.println("Sign-in form: " <> passwordless_demo.origin(app))
   io.println(

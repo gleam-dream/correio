@@ -295,13 +295,11 @@ pub fn the_service_and_the_pure_core_agree_test() {
       supervisor.new(supervisor.OneForOne)
       |> supervisor.add(memory.supervised(memory_config))
       |> supervisor.start
-    let assert Ok(service) =
-      auth.new(memory.store(name), "my-app", "login", key)
-    let assert Ok(service) = auth.with_policy(service, 10, 2, 100)
+    let service = auth.new(memory.store(name), config())
     let assert Ok(served) =
       auth.issue(service, Account(7), email, auth.EmailCode(6))
-    let served_id = auth.challenge_id(served)
-    let right = auth.challenge_answer(served)
+    let served_id = challenge.id(served.challenge)
+    let right = served.answer
     let assert Ok(pure) =
       challenge.issue(
         config(),
@@ -312,7 +310,7 @@ pub fn the_service_and_the_pure_core_agree_test() {
         now: 1000,
       )
     challenge.expires_at(pure)
-    |> should.equal(auth.challenge_expires_at(served))
+    |> should.equal(challenge.expires_at(served.challenge))
     list.fold(steps, pure, fn(pure, step) {
       // Between steps the caller keeps only the stored form.
       let assert Ok(pure) =
@@ -328,12 +326,12 @@ pub fn the_service_and_the_pure_core_agree_test() {
       {
         Ok(evidence) ->
           Ok(#(
-            auth.subject(evidence),
-            auth.destination(evidence),
-            auth.scope(evidence),
-            auth.purpose(evidence),
-            auth.authenticated_at(evidence),
-            auth.verification_id(evidence),
+            challenge.subject(evidence),
+            challenge.destination(evidence),
+            challenge.scope(evidence),
+            challenge.purpose(evidence),
+            challenge.authenticated_at(evidence),
+            challenge.verification_id(evidence),
           ))
         Error(auth.Refused(reason)) -> Error(reason)
         Error(_) -> panic as "storage failed"
@@ -377,11 +375,10 @@ pub fn the_service_and_the_pure_core_agree_on_revocation_test() {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(memory_config))
     |> supervisor.start
-  let assert Ok(service) = auth.new(memory.store(name), "my-app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 100)
+  let service = auth.new(memory.store(name), config())
   let assert Ok(served) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let served_id = auth.challenge_id(served)
-  let right = auth.challenge_answer(served)
+  let served_id = challenge.id(served.challenge)
+  let right = served.answer
   let assert Ok(pure) =
     challenge.issue(
       config(),

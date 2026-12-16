@@ -1,4 +1,5 @@
 import correio/address
+import correio/challenge
 import correio/message
 import correio/mime
 import correio/passwordless
@@ -24,21 +25,15 @@ pub fn main() {
   let assert Ok(_) = correio_postgres.migrate(database.data)
   let codec =
     correio_postgres.Codec(fn(value) { value }, fn(value) { Ok(value) })
-  let assert Ok(durable) =
-    passwordless.new(
-      correio_postgres.new(pool_name, codec),
-      "benchmark",
-      "login",
-      key,
-    )
+  let assert Ok(rules) = challenge.new("benchmark", "login", key)
+  let durable = passwordless.new(correio_postgres.new(pool_name, codec), rules)
   let challenges = process.new_name("benchmark_challenges")
   let assert Ok(memory_config) = memory.new(challenges, 100_000)
   let assert Ok(challenge_supervisor) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(memory_config))
     |> supervisor.start
-  let assert Ok(local) =
-    passwordless.new(memory.store(challenges), "benchmark", "login", key)
+  let local = passwordless.new(memory.store(challenges), rules)
   let mail = message_fixture()
   let mime_case = fn() {
     case mime.render(mail) {
@@ -110,13 +105,13 @@ fn issue_verify(service: passwordless.Service(String)) -> String {
     )
   {
     Error(_) -> "issue_error"
-    Ok(challenge) ->
+    Ok(issued) ->
       case
         passwordless.verify(
           service,
-          passwordless.challenge_id(challenge),
+          challenge.id(issued.challenge),
           "reader@example.test",
-          passwordless.challenge_answer(challenge),
+          issued.answer,
         )
       {
         Ok(_) -> "accepted"
@@ -129,7 +124,7 @@ fn contention(
   service: passwordless.Service(String),
   repetition: Int,
 ) -> json.Json {
-  let assert Ok(challenge) =
+  let assert Ok(issued) =
     passwordless.issue(
       service,
       "contended-account",
@@ -140,9 +135,9 @@ fn contention(
     case
       passwordless.verify(
         service,
-        passwordless.challenge_id(challenge),
+        challenge.id(issued.challenge),
         "reader@example.test",
-        passwordless.challenge_answer(challenge),
+        issued.answer,
       )
     {
       Ok(_) -> "accepted"

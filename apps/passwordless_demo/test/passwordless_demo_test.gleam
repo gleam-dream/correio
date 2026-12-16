@@ -1,5 +1,6 @@
 import correio/address
 import correio/capture
+import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless as auth
@@ -85,14 +86,9 @@ fn start_launched(
       },
       fn(raw) { int.parse(raw) |> result.map(AccountId) },
     )
-  let assert Ok(service) =
-    auth.new(
-      decorate(correio_postgres.new(name, codec)),
-      "browser-demo",
-      "login",
-      key,
-    )
-  let assert Ok(service) = auth.with_policy(service, 120_000, 3, 3_600_000)
+  let assert Ok(rules) = challenge.new("browser-demo", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 120_000, 3, 3_600_000)
+  let service = auth.new(decorate(correio_postgres.new(name, codec)), rules)
   let assert Ok(app) = launch(service)
   Fixture(app, pool.pid, pool.data, service)
 }
@@ -413,7 +409,7 @@ pub fn http_cross_device_code_and_changed_account_policy_test() {
 
 pub fn readme_memory_example_is_executable_test() {
   let service = readme_examples.service(key)
-  let assert Ok(challenge) =
+  let assert Ok(issued) =
     auth.issue(
       service,
       readme_examples.AccountId(42),
@@ -423,11 +419,11 @@ pub fn readme_memory_example_is_executable_test() {
   let assert Ok(evidence) =
     auth.verify(
       service,
-      auth.challenge_id(challenge),
+      challenge.id(issued.challenge),
       "native@example.com",
-      auth.challenge_answer(challenge),
+      issued.answer,
     )
-  auth.subject(evidence) |> should.equal(readme_examples.AccountId(42))
+  challenge.subject(evidence) |> should.equal(readme_examples.AccountId(42))
 }
 
 @external(erlang, "correio_demo_test_ffi", "database_url")

@@ -1,3 +1,4 @@
+import correio/challenge
 import correio/passwordless
 import correio/passwordless/store
 import correio_postgres
@@ -17,14 +18,8 @@ type Pool {
 fn service(db: Pool, purpose: String) -> passwordless.Service(String) {
   let codec =
     correio_postgres.Codec(fn(value) { value }, fn(value) { Ok(value) })
-  let assert Ok(service) =
-    passwordless.new(
-      correio_postgres.new(db.name, codec),
-      "oracle",
-      purpose,
-      key,
-    )
-  service
+  let assert Ok(rules) = challenge.new("oracle", purpose, key)
+  passwordless.new(correio_postgres.new(db.name, codec), rules)
 }
 
 fn pool() {
@@ -55,15 +50,15 @@ pub fn run() -> #(json.Json, json.Json) {
 
 fn sequential_case(db: Pool, name: String) -> String {
   let original = service(db, "login")
-  let assert Ok(challenge) =
+  let assert Ok(issued) =
     passwordless.issue(
       original,
       "account-" <> name,
       "reader@example.test",
       passwordless.MagicLink,
     )
-  let id = passwordless.challenge_id(challenge)
-  let answer = passwordless.challenge_answer(challenge)
+  let id = challenge.id(issued.challenge)
+  let answer = issued.answer
   case name {
     "reuse" -> {
       let assert Ok(_) =
@@ -107,15 +102,15 @@ fn backend(db: pog.Connection) -> Int {
 
 fn concurrent_case(db: Pool, connections: List(Pool), round: Int) -> json.Json {
   let original = service(db, "login")
-  let assert Ok(challenge) =
+  let assert Ok(issued) =
     passwordless.issue(
       original,
       "race-" <> int.to_string(round),
       "reader@example.test",
       passwordless.MagicLink,
     )
-  let id = passwordless.challenge_id(challenge)
-  let answer = passwordless.challenge_answer(challenge)
+  let id = challenge.id(issued.challenge)
+  let answer = issued.answer
   let preparations =
     connections
     |> list.map(fn(connection) {

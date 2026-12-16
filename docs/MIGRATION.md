@@ -1,6 +1,6 @@
 # Migrating from Correio 0.3 to 0.4
 
-Correio 0.4 is a breaking release of the core package. A message carries its own identity and time, which the application supplies, and rendering became a pure function of the message. Every application that builds a message changes.
+Correio 0.4 is a breaking release of the core package. A message carries its own identity and time, which the application supplies, and rendering became a pure function of the message. Every application that builds a message changes. The passwordless service became a layer over the new pure `correio/challenge` module, so every application that uses it changes too.
 
 ## 1. A message takes its identity and time
 
@@ -76,20 +76,66 @@ delivery.Accepted(delivery.Receipt(
 
 A custom sender passes `message.message_id(mail)` and never invents an identifier.
 
-## 3. The challenge exposes its issue time
+## 3. The passwordless service is a layer over `correio/challenge`
 
-Affects nothing that already compiles. `passwordless.challenge_issued_at(challenge)` returns the store time, in Unix milliseconds, at which the challenge was issued; a recovered issue keeps the original time. Use it with `passwordless.challenge_id` to name and date the mail that delivers the challenge:
+Affects every application that uses `correio/passwordless`.
+
+**What changed.** `correio/challenge`, new in 0.4, holds the challenge rules as pure functions. The store-backed service is now a layer over it and keeps no second name for what it defines: configuration, the challenge, the evidence, and their errors come from `correio/challenge`. Behaviour, stored rows, and the keyed verifier are unchanged, so challenges issued before the upgrade still verify.
+
+| 0.3                                                                                              | 0.4                                                                                              |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `passwordless.new(store, scope, purpose, key)` returning a `Result`                              | `challenge.new(scope, purpose, key)`, then `passwordless.new(store, config)`                     |
+| `passwordless.with_policy(service, ttl, attempts, retention)`                                    | `challenge.with_policy(config, ttl, attempts, retention)` before `passwordless.new`              |
+| `passwordless.ConfigError` and its variants                                                      | `challenge.ConfigError`, with the same variants                                                  |
+| `passwordless.Challenge(a)`, returned by `issue` and `recover_issue`                             | `passwordless.Issued(a)`: fields `challenge` (a `challenge.Challenge(a)`), `answer`, `issued_at` |
+| `passwordless.challenge_id(c)`                                                                   | `challenge.id(issued.challenge)`                                                                 |
+| `passwordless.challenge_expires_at(c)`                                                           | `challenge.expires_at(issued.challenge)`                                                         |
+| `passwordless.challenge_answer(c)`                                                               | `issued.answer`                                                                                  |
+| `passwordless.Verified(a)`, returned by `verify` and `recover_verify`                            | `challenge.Verified(a)`                                                                          |
+| `passwordless.subject`, `destination`, `scope`, `purpose`, `authenticated_at`, `verification_id` | the functions of the same name in `correio/challenge`                                            |
+| `InvalidIssue(InvalidCodeLength)` for a code length outside 6 through 10                         | `InvalidMethod(challenge.InvalidCodeLength)`                                                     |
+| `InvalidIssue(InvalidBinding)` for a malformed destination                                       | `InvalidIssue(challenge.InvalidDestination)`                                                     |
+
+An invalid destination is now refused after the store's clock is read, not before; nothing is written either way.
+
+**Why.** Two public vocabularies for one set of rules could drift and made every concept two types. See [ADR 0015](https://github.com/gleam-dream/correio/blob/main/docs/adr/0015-challenge-rules-are-pure-functions-the-service-applies.md).
+
+**Before.**
 
 ```gleam
-let assert Ok(id) = message.id(passwordless.challenge_id(challenge))
-let at =
-  timestamp.from_unix_seconds_and_nanoseconds(
-    0,
-    passwordless.challenge_issued_at(challenge) * 1_000_000,
-  )
+let assert Ok(auth) =
+  passwordless.new(memory.store(challenges), "my-app", "login", key)
+let assert Ok(auth) = passwordless.with_policy(auth, 60_000, 3, 3_600_000)
+let assert Ok(challenge) =
+  passwordless.issue(auth, account, email, passwordless.MagicLink)
+let id = passwordless.challenge_id(challenge)
+let answer = passwordless.challenge_answer(challenge)
+let assert Ok(evidence) = passwordless.verify(auth, id, email, answer)
+let account = passwordless.subject(evidence)
 ```
 
-A mail resent for the same challenge is then the same message.
+**After.**
+
+```gleam
+import correio/challenge
+
+let assert Ok(config) = challenge.new("my-app", "login", key)
+let assert Ok(config) = challenge.with_policy(config, 60_000, 3, 3_600_000)
+let auth = passwordless.new(memory.store(challenges), config)
+let assert Ok(issued) =
+  passwordless.issue(auth, account, email, passwordless.MagicLink)
+let id = challenge.id(issued.challenge)
+let assert Ok(evidence) = passwordless.verify(auth, id, email, issued.answer)
+let account = challenge.subject(evidence)
+```
+
+`issued.issued_at` is the store time, in Unix milliseconds, at which the challenge was issued; a recovered issue keeps the original time. Use it with the challenge identifier to name and date the mail that delivers the challenge, so a mail resent for the same challenge is the same message:
+
+```gleam
+let assert Ok(id) = message.id(challenge.id(issued.challenge))
+let at =
+  timestamp.from_unix_seconds_and_nanoseconds(0, issued.issued_at * 1_000_000)
+```
 
 ## 4. The adapters
 
@@ -99,7 +145,8 @@ A mail resent for the same challenge is then the same message.
 
 - [ ] Pass `id:` and `at:` to every `message.new`, and keep them with what the message is about (section 1).
 - [ ] Read `receipt.message_id` as a `String`, and build receipts with the message's own identifier (section 2).
-- [ ] Name and date challenge mail with `challenge_id` and `challenge_issued_at` (section 3).
+- [ ] Build the passwordless service from a `challenge.Config`, and read issued challenges and evidence through `correio/challenge` (section 3).
+- [ ] Name and date challenge mail with `challenge.id(issued.challenge)` and `issued.issued_at` (section 3).
 - [ ] Raise `correio` and the adapters you install together (section 4).
 
 # Migrating from Correio 0.2 to 0.3

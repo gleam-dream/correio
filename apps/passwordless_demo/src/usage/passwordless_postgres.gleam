@@ -1,6 +1,7 @@
 //// The same verification service over the PostgreSQL adapter: caller-owned
 //// named pool, explicit migration, native subject codec and explicit cleanup.
 
+import correio/challenge
 import correio/passwordless
 import correio_postgres
 import gleam/erlang/process
@@ -18,8 +19,8 @@ const demo_key = <<"0123456789abcdef0123456789abcdef":utf8>>
 /// transaction boundary, so pass the pool's name, never an open connection.
 pub fn run(database_url: String) -> Nil {
   let name = process.new_name("correio_usage_postgres")
-  let assert Ok(config) = pog.url_config(name, database_url)
-  let assert Ok(pool) = config |> pog.pool_size(4) |> pog.start
+  let assert Ok(pool_config) = pog.url_config(name, database_url)
+  let assert Ok(pool) = pool_config |> pog.pool_size(4) |> pog.start
 
   // Migrate during deployment, never during authentication requests.
   let assert Ok(Nil) = correio_postgres.migrate(pool.data)
@@ -34,12 +35,12 @@ pub fn run(database_url: String) -> Nil {
       fn(raw) { int.parse(raw) |> result.map(AccountId) },
     )
   let store = correio_postgres.new(name, codec)
-  let assert Ok(auth) =
-    passwordless.new(store, "example-app", "login", demo_key)
+  let assert Ok(config) = challenge.new("example-app", "login", demo_key)
   // Short validity and retention so that cleanup below has work to do.
-  let assert Ok(auth) = passwordless.with_policy(auth, 1000, 3, 1)
+  let assert Ok(config) = challenge.with_policy(config, 1000, 3, 1)
+  let auth = passwordless.new(store, config)
 
-  let assert Ok(challenge) =
+  let assert Ok(issued) =
     passwordless.issue(
       auth,
       AccountId(42),
@@ -49,11 +50,11 @@ pub fn run(database_url: String) -> Nil {
   let assert Ok(evidence) =
     passwordless.verify(
       auth,
-      passwordless.challenge_id(challenge),
+      challenge.id(issued.challenge),
       "alice@example.com",
-      passwordless.challenge_answer(challenge),
+      issued.answer,
     )
-  assert passwordless.subject(evidence) == AccountId(42)
+  assert challenge.subject(evidence) == AccountId(42)
 
   // Terminal rows are retained until validity plus retention have elapsed
   // (1000 ms + 1 ms here). Run cleanup explicitly; each call removes at most
