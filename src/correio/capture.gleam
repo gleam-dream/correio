@@ -4,7 +4,7 @@
 import correio/delivery
 import correio/message.{type Message}
 import correio/mime
-import gleam/option.{None, Some}
+import gleam/option.{None}
 
 pub opaque type Capture {
   Capture(Handle)
@@ -45,9 +45,9 @@ pub fn send(capture: Capture, message: Message) -> delivery.Outcome {
       case record(handle, message) {
         Stored ->
           delivery.Accepted(delivery.Receipt(
-            Some(rendered.message_id),
-            None,
-            message.envelope(message).1,
+            message_id: rendered.message_id,
+            provider_id: None,
+            recipients: message.envelope(message).1,
           ))
         Full -> delivery.NotSent(delivery.CapacityReached)
         Stopped -> delivery.NotSent(delivery.CaptureUnavailable)

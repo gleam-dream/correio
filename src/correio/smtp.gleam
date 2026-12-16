@@ -188,9 +188,9 @@ pub fn send(config: Config, message: Message) -> Outcome {
       {
         Accepted ->
           delivery.Accepted(delivery.Receipt(
-            Some(rendered.message_id),
-            None,
-            recipients,
+            message_id: rendered.message_id,
+            provider_id: None,
+            recipients:,
           ))
         BeforeSend(error) -> delivery.NotSent(error)
         Refused(rejection) -> delivery.Rejected(rejection)

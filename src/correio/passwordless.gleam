@@ -26,7 +26,7 @@ pub type Method {
 }
 
 pub opaque type Challenge(a) {
-  Challenge(row: store.Row(a), answer: String)
+  Challenge(row: store.Row(a), answer: String, issued_at: Int)
 }
 
 pub opaque type Verified(a) {
@@ -34,7 +34,12 @@ pub opaque type Verified(a) {
 }
 
 pub opaque type IssueRecovery(a) {
-  IssueRecovery(service: Service(a), command: store.Issue(a), answer: String)
+  IssueRecovery(
+    service: Service(a),
+    command: store.Issue(a),
+    answer: String,
+    issued_at: Int,
+  )
 }
 
 pub opaque type VerifyRecovery(a) {
@@ -119,14 +124,14 @@ pub fn issue(
       instant.milliseconds,
       instant.incarnation,
     )
-  recover_issue(IssueRecovery(service, command, answer))
+  recover_issue(IssueRecovery(service, command, answer, instant.milliseconds))
 }
 
 pub fn recover_issue(
   recovery: IssueRecovery(a),
 ) -> Result(Challenge(a), IssueError(a)) {
   case recovery.service.store.issue(recovery.command) {
-    Ok(row) -> Ok(Challenge(row, recovery.answer))
+    Ok(row) -> Ok(Challenge(row, recovery.answer, recovery.issued_at))
     Error(store.Unknown) -> Error(IssueUnknown(recovery))
     Error(error) -> Error(IssueFailed(error))
   }
@@ -203,6 +208,14 @@ pub fn challenge_answer(challenge: Challenge(a)) -> String {
 
 pub fn challenge_expires_at(challenge: Challenge(a)) -> Int {
   challenge.row.expires_at
+}
+
+/// The store's time when the challenge was issued, in milliseconds since the
+/// Unix epoch. A recovered issue keeps the time of the original attempt. Use
+/// it, with the challenge identifier, as the time and identity of the mail
+/// that delivers the challenge, so a resent mail is the same message.
+pub fn challenge_issued_at(challenge: Challenge(a)) -> Int {
+  challenge.issued_at
 }
 
 pub fn subject(evidence: Verified(a)) -> a {

@@ -6,6 +6,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleeunit/should
+import mail/fixture
 
 @external(erlang, "correio_mail_test_ffi", "wire_fields")
 fn wire_fields(raw: BitArray) -> Result(List(#(String, BitArray)), Nil)
@@ -46,6 +47,8 @@ pub fn ascii_message_is_readable_on_the_wire_test() {
         "Use this link:\nhttps://example.test/login?token=abc",
         "<p><a href=\"https://example.test/login?token=abc\">Sign in</a></p>",
       ),
+      id: fixture.id(),
+      at: fixture.at(),
     )
   let #(text, fields) = rendered(mail)
   string.contains(text, "Subject: Sign in to Example\r\n") |> should.be_true
@@ -86,6 +89,8 @@ pub fn non_ascii_text_round_trips_in_every_field_test() {
         "Olá, tudo bem?\nAté já.",
         "<p>こんにちは世界、これは日本語の本文です。</p>",
       ),
+      id: fixture.id(),
+      at: fixture.at(),
     )
   let mail =
     mail
@@ -118,6 +123,8 @@ pub fn ascii_that_resembles_syntax_stays_data_test() {
       mailbox("reader@example.com", "=?UTF-8?B?QmNjOiB4?="),
       "=?UTF-8?B?QmNjOiB4QGV4YW1wbGUuY29t?=",
       message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
     )
   let mail =
     mail
@@ -143,12 +150,27 @@ pub fn ascii_that_resembles_syntax_stays_data_test() {
 
 pub fn line_breaks_are_refused_in_every_header_field_test() {
   let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) = message.new(a, a, "Subject", message.Text("body"))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      "Subject",
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   ["\r\nBcc: x@example.com", "\nBcc: x@example.com", "\rBcc: x@example.com"]
   |> list.each(fn(injection) {
     address.parse("a@example.com" <> injection) |> should.be_error
     address.named(a, "Name" <> injection) |> should.be_error
-    message.new(a, a, "Subject" <> injection, message.Text("body"))
+    message.new(
+      a,
+      a,
+      "Subject" <> injection,
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
     |> should.be_error
     message.header(mail, "X-Test" <> injection, "value") |> should.be_error
     message.header(mail, "X-Test", "value" <> injection) |> should.be_error
@@ -182,7 +204,14 @@ pub fn body_text_cannot_add_headers_or_parts_test() {
     "Hello\r\nBcc: x@example.com\r\n\r\n--boundary\r\nContent-Type: text/html\r\n\r\n.\r\nFrom the team\r\ntrailing space \r\n=?UTF-8?B?eA==?="
   let html = "<p>lone\rcarriage return</p>"
   let assert Ok(mail) =
-    message.new(a, a, "Subject", message.Alternative(text, html))
+    message.new(
+      a,
+      a,
+      "Subject",
+      message.Alternative(text, html),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   let #(_, fields) = rendered(mail)
   field(fields, "header-names")
   |> should.equal("content-type,date,from,message-id,mime-version,subject,to")
@@ -200,7 +229,15 @@ pub fn long_values_fold_within_line_limits_test() {
   let assert Ok(a) = address.parse("a@example.com")
   let subject = string.repeat("word ", 80) <> "end"
   let line = string.repeat("x", 2000)
-  let assert Ok(mail) = message.new(a, a, subject, message.Text(line))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      subject,
+      message.Text(line),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   let #(text, fields) = rendered(mail)
   string.contains(text, "Subject: word word") |> should.be_true
   field(fields, "subject") |> should.equal(subject)
@@ -208,24 +245,56 @@ pub fn long_values_fold_within_line_limits_test() {
   field(fields, "part.0.body") |> should.equal(line)
   // A subject with no space to fold at is emitted as encoded words.
   let unbroken = string.repeat("x", 950)
-  let assert Ok(mail) = message.new(a, a, unbroken, message.Text("body"))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      unbroken,
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   let #(_, fields) = rendered(mail)
   field(fields, "subject") |> should.equal(unbroken)
   // A run of spaces counts toward the line it starts, so a long run is
   // emitted as encoded words too.
   let spaced = "a" <> string.repeat(" ", 1000) <> "b"
-  let assert Ok(mail) = message.new(a, a, spaced, message.Text("body"))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      spaced,
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   let #(_, fields) = rendered(mail)
   field(fields, "subject") |> should.equal(spaced)
   let padded = "  two leading and one trailing space "
-  let assert Ok(mail) = message.new(a, a, padded, message.Text("body"))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      padded,
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   let #(_, fields) = rendered(mail)
   field(fields, "subject") |> should.equal(padded)
 }
 
 fn text_message(body: String) -> message.Message {
   let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) = message.new(a, a, "Subject", message.Text(body))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      "Subject",
+      message.Text(body),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   mail
 }
 

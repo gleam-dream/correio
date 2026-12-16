@@ -183,8 +183,13 @@ pub fn issue_recovery_capacity_cleanup_and_stop_test() {
   let assert Ok(service) = auth.with_policy(service, 10, 2, 20)
   let assert Error(auth.IssueUnknown(recovery)) =
     auth.issue(service, Account(7), email, auth.MagicLink)
+  clock_set(clock, 1005)
   let assert Ok(first) = auth.recover_issue(recovery)
   let assert Ok(again) = auth.recover_issue(recovery)
+  // A recovered challenge keeps the time of the original attempt, so the
+  // mail that delivers it is the same message.
+  auth.challenge_issued_at(first) |> should.equal(1000)
+  auth.challenge_issued_at(again) |> should.equal(1000)
   auth.challenge_answer(again) |> should.equal(auth.challenge_answer(first))
   auth.challenge_id(again) |> should.equal(auth.challenge_id(first))
   auth.issue(service, Account(8), email, auth.MagicLink)

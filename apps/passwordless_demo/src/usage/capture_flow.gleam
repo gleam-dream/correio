@@ -6,19 +6,25 @@ import correio/capture
 import correio/delivery
 import correio/message
 import correio/testing
+import gleam/int
+import gleam/time/timestamp
 
 /// The application code under test receives its delivery dependency.
 pub fn welcome(
   sender: delivery.Sender,
+  account: Int,
   recipient: address.Address,
 ) -> delivery.Outcome {
   let assert Ok(from) = address.parse("hello@example.com")
+  let assert Ok(id) = message.id("welcome-" <> int.to_string(account))
   let assert Ok(mail) =
     message.new(
-      from,
-      recipient,
-      "Welcome",
-      message.Text("Open https://app.example.test/start to begin."),
+      from:,
+      to: recipient,
+      subject: "Welcome",
+      body: message.Text("Open https://app.example.test/start to begin."),
+      id:,
+      at: timestamp.system_time(),
     )
   sender(mail)
 }
@@ -33,10 +39,10 @@ pub fn run() -> Nil {
   let sender = capture.sender(outbox)
 
   // Mail sent before the checkpoint can never satisfy the helper.
-  let assert delivery.Accepted(_) = welcome(sender, other)
+  let assert delivery.Accepted(_) = welcome(sender, 7, other)
   let assert Ok(checkpoint) = capture.checkpoint(outbox)
 
-  let assert delivery.Accepted(_) = welcome(sender, recipient)
+  let assert delivery.Accepted(_) = welcome(sender, 42, recipient)
   let assert Ok(mail) =
     testing.await(checkpoint, matching: testing.to(recipient), timeout_ms: 1000)
   assert message.view(mail).subject == "Welcome"

@@ -2,12 +2,20 @@ import correio/address
 import correio/capture
 import correio/delivery
 import correio/message
-import gleam/option
 import gleeunit/should
+import mail/fixture
 
 fn mail() -> message.Message {
   let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) = message.new(a, a, "Subject", message.Text("body"))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      "Subject",
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   mail
 }
 
@@ -34,12 +42,11 @@ pub fn invalid_capture_capacity_is_refused_test() {
   capture.start(10_001) |> should.equal(Error(capture.InvalidCapacity))
 }
 
-pub fn capture_receipt_returns_a_message_id_test() {
+pub fn capture_receipt_echoes_the_message_id_test() {
   let assert Ok(capture) = capture.start(2)
   let assert delivery.Accepted(first) = capture.send(capture, mail())
   let assert delivery.Accepted(second) = capture.send(capture, mail())
-  let assert option.Some(first_id) = first.message_id
-  let assert option.Some(second_id) = second.message_id
-  { first_id != second_id } |> should.be_true
+  first.message_id |> should.equal(message.message_id(mail()))
+  second.message_id |> should.equal(first.message_id)
   capture.stop(capture) |> should.equal(Ok(Nil))
 }

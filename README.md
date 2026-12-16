@@ -64,7 +64,7 @@ flowchart LR
   auth -->|challenge or verified evidence| app
 ```
 
-`Message` construction does not send mail. This excerpt makes a text and HTML alternative. The [complete example](apps/passwordless_demo/src/usage/compose_message.gleam) adds Cc/Bcc, an inline attachment, a custom header, and an envelope sender, with imports from `correio/address`, `correio/message` and `gleam/result`.
+`Message` construction does not send mail. A message carries its own identity and time, which the application supplies: `message.id` checks the left-hand side of the `Message-ID`, whose right-hand side is the From domain, and `at` becomes the `Date`. Rendering reads no clock and generates nothing, so the same message always renders to the same bytes. This excerpt makes a text and HTML alternative. The [complete example](apps/passwordless_demo/src/usage/compose_message.gleam) adds Cc/Bcc, an inline attachment, a custom header, and an envelope sender, with imports from `correio/address`, `correio/message`, `gleam/result` and `gleam/time/timestamp`.
 
 The repository gate runs both example modules below.
 
@@ -82,16 +82,25 @@ let assert Ok(audit) = address.parse("audit@example.com")
 let assert Ok(support) = address.parse("support@example.com")
 let assert Ok(bounce) = address.parse("bounces@example.com")
 
+// The application names the message and fixes its time, usually from the
+// record it is about. Keep both: a resend after an uncertain outcome is
+// then the same message, with the same Message-ID and Date.
+let assert Ok(id) = message.id("order-42")
+let placed_at = timestamp.from_unix_seconds(1_767_323_045)
+
 let assert Ok(mail) =
   message.new(
-    from,
-    to,
-    "Your order",
-    message.Alternative(
+    from:,
+    to:,
+    subject: "Your order",
+    body: message.Alternative(
       "Your order is ready.",
       "<p>Your order is ready.</p><img src=\"cid:logo\">",
     ),
+    id:,
+    at: placed_at,
   )
+assert message.message_id(mail) == "<order-42@example.com>"
 ```
 
 <!-- prettier-ignore-end -->
@@ -112,10 +121,10 @@ let assert Ok(outbox) = capture.start(100)
 let sender = capture.sender(outbox)
 
 // Mail sent before the checkpoint can never satisfy the helper.
-let assert delivery.Accepted(_) = welcome(sender, other)
+let assert delivery.Accepted(_) = welcome(sender, 7, other)
 let assert Ok(checkpoint) = capture.checkpoint(outbox)
 
-let assert delivery.Accepted(_) = welcome(sender, recipient)
+let assert delivery.Accepted(_) = welcome(sender, 42, recipient)
 let assert Ok(mail) =
   testing.await(checkpoint, matching: testing.to(recipient), timeout_ms: 1000)
 assert message.view(mail).subject == "Welcome"
@@ -237,11 +246,11 @@ A durable runtime, or any caller that records attempts at an outside effect, nee
 | `Rejected(Temporary)`, `Rejected(Permanent)` | failed         | The provider refused it; the rejection class says whether trying again is worthwhile. |
 | `OutcomeUnknown`                             | uncertain      | Submission may have occurred; Correio never retries it.                               |
 
-Correio takes no idempotency key. Neither SMTP nor the provider adapters offer deduplication to hand one to, and a `Message-ID` does not deduplicate a send, so a key would change nothing. Sending a message at most once belongs to the caller's own record of the attempt: record the attempt's identity before sending, and treat `OutcomeUnknown` as uncertain instead of sending again. When a send may be repeated and must carry the same content, such as a code mailed to a person, derive that content from the caller's identity of the attempt with a secret key rather than generating it for each send.
+Correio takes no idempotency key. Neither SMTP nor the provider adapters offer deduplication to hand one to, and a `Message-ID` does not deduplicate a send, so a key would change nothing. The caller names each message, though, so a message sent again carries the same `Message-ID` and `Date`, and a bounce matches every copy. Sending a message at most once belongs to the caller's own record of the attempt: record the attempt's identity before sending, and treat `OutcomeUnknown` as uncertain instead of sending again. When a send may be repeated and must carry the same content, such as a code mailed to a person, derive that content from the caller's identity of the attempt with a secret key rather than generating it for each send.
 
 ## Important behavior
 
-- `Accepted` means the provider accepted the submission; it does not confirm inbox delivery. SMTP and capture receipts carry the `Message-ID` header value (`receipt.message_id`) for matching later bounces and replies; it does not deduplicate sends. `OutcomeUnknown` means submission may have occurred, so do not retry it automatically.
+- `Accepted` means the provider accepted the submission; it does not confirm inbox delivery. Every receipt carries the message's own `Message-ID` header value (`receipt.message_id`), the identity the application gave it, for matching later bounces and replies; it does not deduplicate sends. `OutcomeUnknown` means submission may have occurred, so do not retry it automatically.
 - Captured messages can contain login links, codes, addresses, and blind recipients. Mount the mailbox only in development and put it behind application access control.
 - Memory storage is bounded, runs only as a child of the application's supervisor (`memory.supervised`), and is reached by the name it was registered under (`memory.store`). A restart empties it. A full memory store discards expired, unconsumed challenges to admit new ones and removes rows past retention on its own timer; rate-limit issuance in the application. The PostgreSQL adapter requires explicit migration and cleanup; the application owns the pool.
 - Keep a challenge operation's recovery handle when its outcome is unknown and resolve that operation through `recover_issue`, `recover_verify`, or `recover_revoke`.

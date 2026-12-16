@@ -19,6 +19,7 @@ import gleam/otp/factory_supervisor as factory
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import gleam/time/timestamp
 import gleam/uri
 import identity.{type AccountId, AccountId}
 
@@ -473,7 +474,20 @@ fn sign_in_mail(
       <> id
   }
   let assert Ok(from) = address.parse("login@example.com")
-  message.new(from, to, "Sign in", message.Text(body))
+  // The mail takes its identity and time from the challenge, so a resend of
+  // this challenge is the same message and a bounce maps to it.
+  use mail_id <- result.try(message.id(id) |> result.replace_error(Nil))
+  message.new(
+    from,
+    to,
+    "Sign in",
+    message.Text(body),
+    id: mail_id,
+    at: timestamp.from_unix_seconds_and_nanoseconds(
+      0,
+      auth.challenge_issued_at(challenge) * 1_000_000,
+    ),
+  )
   |> result.replace_error(Nil)
 }
 

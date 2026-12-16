@@ -8,6 +8,7 @@ import correio_postmark as postmark
 import gleam/option.{Some}
 import gleam/result
 import gleam/string
+import gleam/time/timestamp
 import gleeunit/should
 import http_gun
 import http_gun/config
@@ -28,8 +29,18 @@ fn report(peer: Peer) -> #(String, String)
 fn mail() -> message.Message {
   let assert Ok(from) = address.parse("sender@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
+  // The application names the message and its time. Postmark is given this
+  // Message-ID, and the receipt echoes it.
+  let assert Ok(id) = message.id("welcome-42")
   let assert Ok(mail) =
-    message.new(from, to, "Hello", message.Text("Hello from Correio."))
+    message.new(
+      from:,
+      to:,
+      subject: "Hello",
+      body: message.Text("Hello from Correio."),
+      id:,
+      at: timestamp.from_unix_seconds(1_767_323_045),
+    )
   mail
 }
 
@@ -66,6 +77,7 @@ pub fn send_through_postmark_test() {
   let assert delivery.Accepted(receipt) = send(mail())
   // snips-end: postmark-send
   receipt.provider_id |> should.equal(Some("local-message-id"))
+  receipt.message_id |> should.equal("<welcome-42@example.com>")
   let #(head, _body) = report(peer)
   string.starts_with(head, "POST /email HTTP/1.1\r\n") |> should.be_true
 

@@ -10,16 +10,20 @@ import correio/smtp
 import correio/testing
 import gleam/erlang/process
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/timestamp
 
 pub fn send_welcome() -> delivery.Outcome {
   let assert Ok(from) = address.parse("hello@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
+  let assert Ok(id) = message.id("welcome-42")
   let assert Ok(mail) =
     message.new(
       from,
       to,
       "Welcome",
       message.Alternative("Welcome aboard.", "<p>Welcome aboard.</p>"),
+      id:,
+      at: timestamp.system_time(),
     )
   // EHLO names this host; there is no default client name.
   let assert Ok(transport) =

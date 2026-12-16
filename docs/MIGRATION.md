@@ -1,3 +1,107 @@
+# Migrating from Correio 0.3 to 0.4
+
+Correio 0.4 is a breaking release of the core package. A message carries its own identity and time, which the application supplies, and rendering became a pure function of the message. Every application that builds a message changes.
+
+## 1. A message takes its identity and time
+
+Affects every application that calls `message.new`.
+
+**What changed.** `message.new` takes two more arguments: `id`, a `message.MessageId`, and `at`, a `gleam/time/timestamp.Timestamp`. `message.id(local)` builds the identifier from the left-hand side of the `Message-ID`; the right-hand side is the From address's domain, as before. The renderer no longer generates a `Message-ID`, reads the clock for `Date`, or picks random multipart boundaries, so the same message always renders to the same bytes.
+
+**Why.** Correio took the message's identity and time from nowhere: two sends of the same message after an `OutcomeUnknown` carried different `Message-ID`s, and a bounce matched only one copy. See [ADR 0016](https://github.com/gleam-dream/correio/blob/main/docs/adr/0016-a-message-takes-its-identity-and-time-from-the-caller.md).
+
+**Before.**
+
+```gleam
+let assert Ok(mail) =
+  message.new(from, to, "Your order", message.Text("Your order is ready."))
+```
+
+**After.**
+
+```gleam
+import gleam/time/timestamp
+
+let assert Ok(id) = message.id("order-42")
+let assert Ok(mail) =
+  message.new(
+    from:,
+    to:,
+    subject: "Your order",
+    body: message.Text("Your order is ready."),
+    id:,
+    at: order.placed_at,
+  )
+// message.message_id(mail) == "<order-42@example.com>"
+```
+
+Steps:
+
+1. Add `gleam_time` to your dependencies if you do not have it: `gleam add gleam_time`.
+2. Name each message after what it is about, such as the record, the challenge, or the workflow step that sends it. Use the same identifier and time when you send that message again. Two different messages from one sender need two identifiers.
+3. Pass a time you keep with that record, or `timestamp.system_time()` where a resend is never built again. The `Date` keeps whole seconds in UTC.
+4. `message.id` accepts RFC 5322 dot-atom text of 1 through 512 bytes: letters, digits, ``!#$%&'*+-/=?^_`{|}~`` and single dots between them. Anything else, including `@`, spaces, and angle brackets, returns `Error(message.InvalidMessageId)`. A random identifier such as `challenge.random_id()` qualifies.
+5. A time outside the years 1900 through 9999 returns `Error(message.InvalidDate)`.
+6. Code that matches every `message.MessageError` adds `InvalidMessageId` and `InvalidDate`. Code that builds or matches `message.View` adds its new first fields, `message_id` and `at`.
+
+Code that asserted a `Message-ID` changes between two renders, or compared raw bytes after removing the `Date`, `Message-ID`, and boundaries, can now compare the bytes whole.
+
+## 2. Every receipt echoes the message's Message-ID
+
+Affects code that reads `receipt.message_id` or builds a `delivery.Receipt`, such as test fakes and custom senders, and applications that use `correio_postmark`.
+
+**What changed.** `delivery.Receipt.message_id` is a `String`, no longer an `Option(String)`. It is the message's own `Message-ID`, angle brackets included, from every transport. The Postmark adapter now passes the message's `Message-ID` to Postmark, which keeps it, so its receipts carry it too instead of `None`. Postmark's own identifier stays in `provider_id`, and Postmark still writes the `Date`.
+
+**Before.**
+
+```gleam
+let assert option.Some(id) = receipt.message_id
+delivery.Accepted(delivery.Receipt(
+  message_id: None,
+  provider_id: Some("provider-id"),
+  recipients: recipients,
+))
+```
+
+**After.**
+
+```gleam
+let id = receipt.message_id
+delivery.Accepted(delivery.Receipt(
+  message_id: message.message_id(mail),
+  provider_id: Some("provider-id"),
+  recipients: recipients,
+))
+```
+
+A custom sender passes `message.message_id(mail)` and never invents an identifier.
+
+## 3. The challenge exposes its issue time
+
+Affects nothing that already compiles. `passwordless.challenge_issued_at(challenge)` returns the store time, in Unix milliseconds, at which the challenge was issued; a recovered issue keeps the original time. Use it with `passwordless.challenge_id` to name and date the mail that delivers the challenge:
+
+```gleam
+let assert Ok(id) = message.id(passwordless.challenge_id(challenge))
+let at =
+  timestamp.from_unix_seconds_and_nanoseconds(
+    0,
+    passwordless.challenge_issued_at(challenge) * 1_000_000,
+  )
+```
+
+A mail resent for the same challenge is then the same message.
+
+## 4. The adapters
+
+`correio_postmark` and `correio_mailbox` build against Correio 0.4 and move with it. Raise their `ref` to the release tags that accept Correio 0.4 in the same change as the `correio` range. `correio_postgres` uses only the store protocol, which did not change.
+
+## Checklist for 0.4
+
+- [ ] Pass `id:` and `at:` to every `message.new`, and keep them with what the message is about (section 1).
+- [ ] Read `receipt.message_id` as a `String`, and build receipts with the message's own identifier (section 2).
+- [ ] Name and date challenge mail with `challenge_id` and `challenge_issued_at` (section 3).
+- [ ] Raise `correio` and the adapters you install together (section 4).
+
 # Migrating from Correio 0.2 to 0.3
 
 Correio 0.3.0 is a breaking release of the core package. It changes SMTP configuration, the generated `Message-ID`, and what a wrong answer to a settled challenge returns. Upgrading from 0.1? Apply the [0.1 to 0.2 guide](#migrating-from-correio-01-to-02) below first, then this one.

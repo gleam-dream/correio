@@ -285,9 +285,11 @@ fn prepare(
             #("Cc", json.string(mailboxes(v.cc))),
             #("Bcc", json.string(mailboxes(v.bcc))),
             #("Subject", json.string(v.subject)),
+            // Postmark keeps a Message-ID passed as a header, so the
+            // message keeps the identity its caller gave it.
             #(
               "Headers",
-              json.array(v.headers, fn(h) {
+              json.array([#("Message-ID", v.message_id), ..v.headers], fn(h) {
                 json.object([
                   #("Name", json.string(h.0)),
                   #("Value", json.string(h.1)),
@@ -328,7 +330,7 @@ fn raw_content_bytes(v: message.View) -> Int {
       + 100
     })
   let headers =
-    list.fold(v.headers, 0, fn(n, h) {
+    list.fold([#("Message-ID", v.message_id), ..v.headers], 0, fn(n, h) {
       n
       + bit_array.byte_size(bit_array.from_string(h.0))
       + bit_array.byte_size(bit_array.from_string(h.1))
@@ -448,7 +450,7 @@ fn response(
           {
             True ->
               delivery.Accepted(delivery.Receipt(
-                message_id: None,
+                message_id: message.message_id(mail),
                 provider_id: Some(id),
                 recipients: message.envelope(mail).1,
               ))

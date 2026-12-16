@@ -9,6 +9,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/time/timestamp
 
 pub fn run(input: String) -> json.Json {
   let assert Ok(fixtures) = json.parse(input, decode.list(decode.dynamic))
@@ -54,7 +55,14 @@ fn render(data: Dynamic) -> #(String, json.Json) {
     None, None -> panic as "fixture lacks body"
   }
   let assert Ok(mail) =
-    message.new(sender, first, field(data, "subject", decode.string), body)
+    message.new(
+      sender,
+      first,
+      field(data, "subject", decode.string),
+      body,
+      id: fixture_message_id(),
+      at: timestamp.from_unix_seconds(1_767_323_045),
+    )
   let mail = list.fold(rest, mail, message.add_to)
   let mail =
     list.fold(
@@ -130,4 +138,9 @@ fn render(data: Dynamic) -> #(String, json.Json) {
       ),
     ]),
   )
+}
+
+fn fixture_message_id() -> message.MessageId {
+  let assert Ok(id) = message.id("oracle-fixture")
+  id
 }

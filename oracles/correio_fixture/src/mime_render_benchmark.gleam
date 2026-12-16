@@ -11,6 +11,7 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import gleam/time/timestamp
 
 const renders = 7
 
@@ -50,7 +51,15 @@ fn fill(line: String) -> String {
 fn run(name: String, body: message.Body) -> Nil {
   let assert Ok(from) = address.parse("sender@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
-  let assert Ok(mail) = message.new(from, to, "Benchmark", body)
+  let assert Ok(mail) =
+    message.new(
+      from,
+      to,
+      "Benchmark",
+      body,
+      id: fixture_message_id(),
+      at: timestamp.from_unix_seconds(1_767_323_045),
+    )
   // One warmup render, then the measured ones.
   let assert Ok(_) = mime.render(mail)
   let samples =
@@ -82,3 +91,8 @@ fn run(name: String, body: message.Body) -> Nil {
 
 @external(erlang, "benchmark_ffi", "micros")
 fn micros() -> Int
+
+fn fixture_message_id() -> message.MessageId {
+  let assert Ok(id) = message.id("oracle-fixture")
+  id
+}

@@ -11,6 +11,7 @@ import gleam/json
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
+import gleam/time/timestamp
 import pog
 
 const key = <<"benchmark-only-application-key-not-for-deployment">>
@@ -197,6 +198,8 @@ fn message_fixture() -> message.Message {
       recipient,
       "Benchmark message",
       message.Alternative("Hello world", "<p>Hello world</p>"),
+      id: fixture_message_id(),
+      at: timestamp.from_unix_seconds(1_767_323_045),
     )
   let bytes = string.repeat("x", 4096) |> bit_array.from_string
   let assert Ok(attachment) =
@@ -228,3 +231,8 @@ fn write(path: String, value: String) -> Nil
 
 @external(erlang, "oracle_fixture_ffi", "stop")
 fn stop(pid: process.Pid) -> Nil
+
+fn fixture_message_id() -> message.MessageId {
+  let assert Ok(id) = message.id("oracle-fixture")
+  id
+}

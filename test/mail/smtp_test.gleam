@@ -4,10 +4,10 @@ import correio/message
 import correio/smtp
 import gleam/bit_array
 import gleam/list
-import gleam/option
 import gleam/result
 import gleam/string
 import gleeunit/should
+import mail/fixture
 
 type Peer
 
@@ -37,7 +37,14 @@ fn mail() -> message.Message {
   let assert Ok(to) = address.parse("to@example.com")
   let assert Ok(bcc) = address.parse("private@example.com")
   let assert Ok(mail) =
-    message.new(from, to, "Hello", message.Text("hello\nworld"))
+    message.new(
+      from,
+      to,
+      "Hello",
+      message.Text("hello\nworld"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   message.add_bcc(mail, bcc)
 }
 
@@ -59,7 +66,8 @@ pub fn smtp_receipt_returns_the_transmitted_message_id_test() {
   let #(port, peer) = peer(Accepting)
   let assert Ok(config) = smtp.local_test("127.0.0.1", port, "localhost")
   let assert delivery.Accepted(receipt) = smtp.send(config, mail())
-  let assert option.Some(id) = receipt.message_id
+  let id = receipt.message_id
+  id |> should.equal(message.message_id(mail()))
   let #(_, raw) = report(peer)
   let assert Ok(raw) = bit_array.to_string(raw)
   string.contains(raw, "\r\nMessage-ID: " <> id <> "\r\n") |> should.be_true

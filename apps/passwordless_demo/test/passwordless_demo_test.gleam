@@ -14,6 +14,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import gleam/time/timestamp
 import gleeunit
 import gleeunit/should
 import identity.{AccountId}
@@ -205,6 +206,10 @@ pub fn http_link_get_never_consumes_and_post_rotates_session_test() {
   let fixture = start()
   let app = fixture.demo
   let #(browser, target) = link(app)
+  // The sign-in mail is named after its challenge, so a bounce maps to it.
+  let assert Ok(mail) = await_mails(app, 1) |> list.reverse |> list.first
+  message.message_id(mail)
+  |> should.equal("<" <> pending_id(target) <> "@example.com>")
   // Host is attacker.invalid on every actual wire request; links use configured origin.
   last_mail(app) |> string.starts_with(demo.origin(app)) |> should.be_true
   get(app, target, "").status |> should.equal(403)
@@ -587,6 +592,8 @@ pub fn run_real_browser() {
           to,
           "Mailbox safety fixture",
           message.Alternative(link, html),
+          id: test_message_id(),
+          at: timestamp.system_time(),
         )
       let assert delivery.Accepted(_) =
         capture.send(demo.mail_capture(app), mail)
@@ -682,7 +689,14 @@ pub fn custom_mailbox_mount_and_capture_replacement_are_application_owned_test()
   let assert Ok(from) = address.parse("sender@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
   let assert Ok(mail) =
-    message.new(from, to, "Custom mount", message.Text("local mail"))
+    message.new(
+      from,
+      to,
+      "Custom mount",
+      message.Text("local mail"),
+      id: test_message_id(),
+      at: timestamp.system_time(),
+    )
   let assert delivery.Accepted(_) = capture.send(outbox, mail)
   let request = http_request.new() |> http_request.set_path("/tools/mail/1")
   correio_mailbox.handle(ui, request).status |> should.equal(200)
@@ -695,4 +709,9 @@ pub fn custom_mailbox_mount_and_capture_replacement_are_application_owned_test()
   let assert delivery.Accepted(_) = capture.send(replacement, mail)
   correio_mailbox.handle(replacement_ui, request).status |> should.equal(200)
   capture.stop(replacement) |> should.equal(Ok(Nil))
+}
+
+fn test_message_id() -> message.MessageId {
+  let assert Ok(id) = message.id("test-message")
+  id
 }
