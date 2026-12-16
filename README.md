@@ -162,6 +162,8 @@ A durable runtime, or any caller that records attempts at an outside effect, nee
 | `Rejected(Temporary)`, `Rejected(Permanent)` | failed         | The provider refused it; the rejection class says whether trying again is worthwhile. |
 | `OutcomeUnknown`                             | uncertain      | Submission may have occurred; Correio never retries it.                               |
 
+Correio takes no idempotency key. Neither SMTP nor the provider adapters offer deduplication to hand one to, and a `Message-ID` does not deduplicate a send, so a key would change nothing. Sending a message at most once belongs to the caller's own record of the attempt: record the attempt's identity before sending, and treat `OutcomeUnknown` as uncertain instead of sending again. When a send may be repeated and must carry the same content, such as a code mailed to a person, derive that content from the caller's identity of the attempt with a secret key rather than generating it for each send.
+
 ## Important behavior
 
 - `Accepted` means the provider accepted the submission; it does not confirm inbox delivery. SMTP and capture receipts carry the `Message-ID` header value (`receipt.message_id`) for matching later bounces and replies; it does not deduplicate sends. `OutcomeUnknown` means submission may have occurred, so do not retry it automatically.
