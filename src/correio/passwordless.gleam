@@ -1,20 +1,16 @@
 //// Independent passwordless evidence. Applications own delivery and sessions.
+////
+//// The service applies the rules of `correio/challenge` through an injected
+//// store, which serializes each challenge and reads the clock. An application
+//// whose runtime already owns storage, the clock, and identifiers can apply
+//// the same rules directly with `correio/challenge`.
 
+import correio/internal/challenge_core as core
 import correio/passwordless/store
-import gleam/bit_array
 import gleam/result
-import gleam/string
 
 pub opaque type Service(a) {
-  Service(
-    store: store.Store(a),
-    scope: String,
-    purpose: String,
-    key: BitArray,
-    ttl_ms: Int,
-    attempts: Int,
-    retention_ms: Int,
-  )
+  Service(store: store.Store(a), config: core.Config)
 }
 
 pub type ConfigError {
@@ -75,15 +71,9 @@ pub fn new(
   purpose: String,
   key: BitArray,
 ) -> Result(Service(a), ConfigError) {
-  case
-    valid_binding(scope) && valid_binding(purpose),
-    bit_size(key) >= 256 && bit_size(key) <= 32_768 && bit_size(key) % 8 == 0
-  {
-    False, _ -> Error(InvalidBinding)
-    _, False -> Error(WeakKey)
-    True, True ->
-      Ok(Service(store, scope, purpose, key, 600_000, 5, 86_400_000))
-  }
+  core.new(scope, purpose, key)
+  |> result.map(Service(store, _))
+  |> result.map_error(config_error)
 }
 
 /// Milliseconds. TTL is bounded at 24h, attempts at 100, retention at 30 days.
@@ -93,18 +83,9 @@ pub fn with_policy(
   max_attempts: Int,
   retention_ms: Int,
 ) -> Result(Service(a), ConfigError) {
-  case
-    ttl_ms > 0
-    && ttl_ms <= 86_400_000
-    && max_attempts > 0
-    && max_attempts <= 100
-    && retention_ms > 0
-    && retention_ms <= 2_592_000_000
-  {
-    True ->
-      Ok(Service(..service, ttl_ms:, attempts: max_attempts, retention_ms:))
-    False -> Error(InvalidPolicy)
-  }
+  core.with_policy(service.config, ttl_ms, max_attempts, retention_ms)
+  |> result.map(fn(config) { Service(..service, config:) })
+  |> result.map_error(config_error)
 }
 
 pub fn issue(
@@ -113,31 +94,29 @@ pub fn issue(
   destination: String,
   method: Method,
 ) -> Result(Challenge(a), IssueError(a)) {
-  use _ <- result.try(case valid_binding(destination) {
+  use _ <- result.try(case core.valid_binding(destination) {
     True -> Ok(Nil)
     False -> Error(InvalidIssue(InvalidBinding))
   })
   use answer <- result.try(case method {
-    MagicLink -> Ok(random_token())
-    EmailCode(digits) if digits >= 6 && digits <= 10 -> Ok(random_code(digits))
-    EmailCode(_) -> Error(InvalidIssue(InvalidCodeLength))
+    MagicLink -> Ok(core.random_token())
+    EmailCode(digits) ->
+      case core.valid_code_length(digits) {
+        True -> Ok(core.random_code(digits))
+        False -> Error(InvalidIssue(InvalidCodeLength))
+      }
   })
   use instant <- result.try(
     service.store.now() |> result.map_error(IssueFailed),
   )
-  let now = instant.milliseconds
-  let id = random_token()
   let command =
-    store.Issue(
-      id,
+    core.issue_command(
+      service.config,
+      core.random_token(),
       subject,
-      service.scope,
-      service.purpose,
       destination,
-      verifier(service, id, destination, answer),
-      now + service.ttl_ms,
-      now + service.ttl_ms + service.retention_ms,
-      service.attempts,
+      answer,
+      instant.milliseconds,
       instant.incarnation,
     )
   recover_issue(IssueRecovery(service, command, answer))
@@ -162,21 +141,20 @@ pub fn verify(
   answer: String,
 ) -> Result(Verified(a), VerifyError(a)) {
   case
-    valid_id(id)
-    && valid_binding(destination)
-    && bit_array.byte_size(bit_array.from_string(answer)) <= 128
+    core.valid_id(id)
+    && core.valid_binding(destination)
+    && core.valid_answer(answer)
   {
     False -> Error(Refused(store.Malformed))
     True ->
       recover_verify(VerifyRecovery(
         service,
-        store.Verify(
+        core.verify_command(
+          service.config,
           id,
-          random_token(),
-          service.scope,
-          service.purpose,
+          core.random_token(),
           destination,
-          verifier(service, id, destination, answer),
+          answer,
         ),
       ))
   }
@@ -194,12 +172,12 @@ pub fn recover_verify(
 }
 
 pub fn revoke(service: Service(a), id: String) -> Result(Nil, RevokeError(a)) {
-  case valid_id(id) {
+  case core.valid_id(id) {
     False -> Error(RevokeRefused(store.Malformed))
     True ->
       recover_revoke(RevokeRecovery(
         service,
-        store.Revoke(id, service.scope, service.purpose),
+        core.revoke_command(service.config, id),
       ))
   }
 }
@@ -251,45 +229,13 @@ pub fn verification_id(evidence: Verified(a)) -> String {
   evidence.receipt.row.id
 }
 
-fn valid_binding(value: String) -> Bool {
-  bit_array.byte_size(bit_array.from_string(value)) > 0
-  && bit_array.byte_size(bit_array.from_string(value)) <= 320
-  && !string.contains(value, "\r")
-  && !string.contains(value, "\n")
-  && !string.contains(value, "\u{0000}")
+fn config_error(invalid: core.Invalid) -> ConfigError {
+  case invalid {
+    core.Binding -> InvalidBinding
+    core.Key -> WeakKey
+    core.Policy -> InvalidPolicy
+  }
 }
-
-@external(erlang, "correio_auth_ffi", "valid_id")
-fn valid_id(value: String) -> Bool
-
-fn verifier(
-  service: Service(a),
-  id: String,
-  destination: String,
-  answer: String,
-) -> String {
-  // Stable verifier domain: package renaming must preserve outstanding answers.
-  keyed_verifier(service.key, [
-    "ecarta-passwordless-v1",
-    service.scope,
-    service.purpose,
-    id,
-    destination,
-    answer,
-  ])
-}
-
-@external(erlang, "correio_auth_ffi", "random_token")
-fn random_token() -> String
-
-@external(erlang, "correio_auth_ffi", "random_code")
-fn random_code(digits: Int) -> String
-
-@external(erlang, "correio_auth_ffi", "keyed_verifier")
-fn keyed_verifier(key: BitArray, fields: List(String)) -> String
-
-@external(erlang, "erlang", "bit_size")
-fn bit_size(value: BitArray) -> Int
 
 /// Use these descriptions for ordinary logs. Runtime inspection of opaque values
 /// can reveal keys, answers, subjects, and recovery commands.
