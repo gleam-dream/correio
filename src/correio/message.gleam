@@ -364,7 +364,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
     })
   let header_values =
     list.flatten([
-      [v.subject],
+      [v.subject, v.message_id],
       names,
       list.flat_map(v.headers, fn(h) { [h.0, h.1] }),
       list.map(v.attachments, fn(a) { a.filename }),

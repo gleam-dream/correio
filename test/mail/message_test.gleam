@@ -216,6 +216,29 @@ pub fn terminal_line_feed_cannot_bypass_field_validation_test() {
 
 /// RFC 5322 section 3.6.4 recommends a domain identifier on the right-hand
 /// side; the author's domain belongs to the generator, a reserved name does not.
+/// The Message-ID is a header value like any other, so the per-header bound
+/// applies to it.
+pub fn message_id_is_bounded_like_other_header_values_test() {
+  let assert Ok(a) = address.parse("a@example.com")
+  let assert Ok(long) = message.id(string.repeat("x", 512))
+  let assert Ok(mail) =
+    message.new(a, a, "Hello", message.Text("body"), id: long, at: fixture.at())
+  let assert Ok(limits) = message.limits(1, 1, 128, 100, 10, 10_000)
+  mime.render_with_limits(mail, limits)
+  |> should.equal(Error(message.HeaderTooLarge))
+  let assert Ok(short) = message.id(string.repeat("x", 100))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      "Hello",
+      message.Text("body"),
+      id: short,
+      at: fixture.at(),
+    )
+  let assert Ok(_) = mime.render_with_limits(mail, limits)
+}
+
 pub fn message_id_names_the_sender_domain_test() {
   let assert Ok(from) = address.parse("login@Mail.Example.org")
   let assert Ok(to) = address.parse("a@example.com")
