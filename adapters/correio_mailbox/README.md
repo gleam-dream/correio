@@ -4,7 +4,7 @@
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
 [![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
 
-> Upgrading from 0.1? See the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md#2-adapter-dependency-ranges). This adapter requires Correio 0.2.
+> Upgrading from 0.1? See the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md#2-adapter-dependency-ranges). This adapter requires Correio 0.4; upgrading from Correio 0.3, see [section 4 of the migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md#4-the-adapters).
 
 A read-only HTTP handler that lists and shows the messages in a caller-owned capture. Behavior, limits, and the preview rules are specified in the [delivery design](../../docs/design/design-layer.pdf).
 
@@ -16,8 +16,8 @@ Add Correio from Hex and the mailbox adapter from its Git subdirectory:
 
 ```toml
 [dependencies]
-correio = ">= 0.3.0 and < 0.4.0"
-correio_mailbox = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_mailbox-v0.2.1", path = "adapters/correio_mailbox" }
+correio = ">= 0.4.0 and < 0.5.0"
+correio_mailbox = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_mailbox-v0.3.0", path = "adapters/correio_mailbox" }
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.
