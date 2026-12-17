@@ -10,6 +10,7 @@ import correio_mailbox
 import gleam/http
 import gleam/http/request
 import gleam/string
+import gleam/time/timestamp
 
 pub fn run() -> Nil {
   // snips-start: mailbox-setup
@@ -26,12 +27,15 @@ pub fn run() -> Nil {
 
   let assert Ok(from) = address.parse("hello@example.com")
   let assert Ok(to) = address.parse("alice@example.com")
+  let assert Ok(id) = message.id("sign-in-1")
   let assert Ok(mail) =
     message.new(
       from,
       to,
       "Sign in",
       message.Alternative("Open the link.", "<p>Open the <b>link</b>.</p>"),
+      id:,
+      at: timestamp.system_time(),
     )
   let assert delivery.Accepted(_) = send(mail)
 

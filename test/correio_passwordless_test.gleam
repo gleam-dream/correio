@@ -1,3 +1,4 @@
+import correio/challenge
 import correio/passwordless as auth
 import correio/passwordless/memory
 import correio/passwordless/store
@@ -17,41 +18,26 @@ const email = "person@example.com"
 
 pub fn native_subject_and_single_use_test() {
   let assert Ok(runtime) = start(20)
-  let assert Ok(service) = auth.new(runtime.store, "my-app", "login", key)
-  let assert Ok(challenge) =
-    auth.issue(service, Account(7), email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
   let assert Ok(evidence) =
-    auth.verify(
-      service,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
-  auth.subject(evidence) |> should.equal(Account(7))
-  auth.scope(evidence) |> should.equal("my-app")
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
+  challenge.subject(evidence) |> should.equal(Account(7))
+  challenge.scope(evidence) |> should.equal("my-app")
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop(runtime)
 }
 
 pub fn twenty_four_independent_commands_have_one_winner_test() {
   let assert Ok(runtime) = start(20)
-  let assert Ok(service) = auth.new(runtime.store, "my-app", "login", key)
-  let assert Ok(challenge) =
-    auth.issue(service, Account(7), email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
   let replies =
     parallel(24, fn() {
-      auth.verify(
-        service,
-        auth.challenge_id(challenge),
-        email,
-        auth.challenge_answer(challenge),
-      )
+      auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
     })
   replies
   |> list.filter(fn(reply) {
@@ -73,13 +59,15 @@ pub fn expiry_binding_and_bounded_attempts_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(20, fn() { clock_get(clock) })
   let backing = runtime.store
-  let assert Ok(service) = auth.new(backing, "my-app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 100)
-  let assert Ok(challenge) =
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 100)
+  let service = auth.new(backing, rules)
+  let assert Ok(issued) =
     auth.issue(service, Account(7), email, auth.EmailCode(6))
-  let id = auth.challenge_id(challenge)
-  let answer = auth.challenge_answer(challenge)
-  let assert Ok(other) = auth.new(backing, "my-app", "reset", key)
+  let id = challenge.id(issued.challenge)
+  let answer = issued.answer
+  let assert Ok(rules) = challenge.new("my-app", "reset", key)
+  let other = auth.new(backing, rules)
   auth.verify(other, id, email, answer)
   |> should.equal(Error(auth.Refused(store.BindingMismatch)))
   auth.verify(service, id, "changed@example.com", answer)
@@ -92,12 +80,7 @@ pub fn expiry_binding_and_bounded_attempts_test() {
   |> should.equal(Error(auth.Refused(store.Exhausted)))
   let assert Ok(fresh) = auth.issue(service, Account(7), email, auth.MagicLink)
   clock_set(clock, 1010)
-  auth.verify(
-    service,
-    auth.challenge_id(fresh),
-    email,
-    auth.challenge_answer(fresh),
-  )
+  auth.verify(service, challenge.id(fresh.challenge), email, fresh.answer)
   |> should.equal(Error(auth.Refused(store.Expired)))
   stop(runtime)
 }
@@ -115,22 +98,17 @@ pub fn unknown_acknowledgement_recovers_original_receipt_after_expiry_test() {
         False -> result
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "my-app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 100)
-  let assert Ok(challenge) =
-    auth.issue(service, Account(7), email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 100)
+  let service = auth.new(unreliable, rules)
+  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
   let assert Error(auth.VerifyUnknown(recovery)) =
-    auth.verify(
-      service,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   clock_set(clock, 1050)
   let assert Ok(evidence) = auth.recover_verify(recovery)
-  auth.authenticated_at(evidence) |> should.equal(1000)
+  challenge.authenticated_at(evidence) |> should.equal(1000)
   let assert Ok(again) = auth.recover_verify(recovery)
-  auth.authenticated_at(again) |> should.equal(1000)
+  challenge.authenticated_at(again) |> should.equal(1000)
   stop(runtime)
 }
 
@@ -146,23 +124,18 @@ pub fn wrong_answer_recovery_does_not_spend_twice_test() {
         False -> result
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "my-app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 1000, 2, 100)
-  let assert Ok(challenge) =
-    auth.issue(service, Account(7), email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 1000, 2, 100)
+  let service = auth.new(unreliable, rules)
+  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
   let assert Error(auth.VerifyUnknown(recovery)) =
-    auth.verify(service, auth.challenge_id(challenge), email, "wrong")
+    auth.verify(service, challenge.id(issued.challenge), email, "wrong")
   auth.recover_verify(recovery)
   |> should.equal(Error(auth.Refused(store.WrongAnswer)))
   auth.recover_verify(recovery)
   |> should.equal(Error(auth.Refused(store.WrongAnswer)))
   let assert Ok(_) =
-    auth.verify(
-      service,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   stop(runtime)
 }
 
@@ -179,14 +152,20 @@ pub fn issue_recovery_capacity_cleanup_and_stop_test() {
         False -> result
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "my-app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 20)
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
+  let service = auth.new(unreliable, rules)
   let assert Error(auth.IssueUnknown(recovery)) =
     auth.issue(service, Account(7), email, auth.MagicLink)
+  clock_set(clock, 1005)
   let assert Ok(first) = auth.recover_issue(recovery)
   let assert Ok(again) = auth.recover_issue(recovery)
-  auth.challenge_answer(again) |> should.equal(auth.challenge_answer(first))
-  auth.challenge_id(again) |> should.equal(auth.challenge_id(first))
+  // A recovered challenge keeps the time of the original attempt, so the
+  // mail that delivers it is the same message.
+  first.issued_at |> should.equal(1000)
+  again.issued_at |> should.equal(1000)
+  again.answer |> should.equal(first.answer)
+  challenge.id(again.challenge) |> should.equal(challenge.id(first.challenge))
   auth.issue(service, Account(8), email, auth.MagicLink)
   |> should.equal(Error(auth.IssueFailed(store.Capacity)))
   clock_set(clock, 1029)
@@ -199,39 +178,49 @@ pub fn issue_recovery_capacity_cleanup_and_stop_test() {
   |> should.equal(Error(auth.IssueFailed(store.Unavailable)))
 }
 
+/// A store that returns a row the rules could not have produced fails the
+/// issue as incompatible data, so no challenge is handed to the application.
+pub fn a_store_row_the_rules_refuse_fails_the_issue_test() {
+  let assert Ok(runtime) = start(20)
+  let backing = runtime.store
+  let corrupting =
+    store.Store(..backing, issue: fn(command) {
+      backing.issue(command)
+      |> result.map(fn(row) { store.Row(..row, verifier: "not-a-verifier") })
+    })
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  auth.new(corrupting, rules)
+  |> auth.issue(Account(7), email, auth.MagicLink)
+  |> should.equal(Error(auth.IssueFailed(store.IncompatibleData)))
+  stop(runtime)
+}
+
 pub fn revoke_and_new_issue_are_independent_test() {
   let assert Ok(runtime) = start(20)
-  let assert Ok(service) = auth.new(runtime.store, "app", "login", key)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(runtime.store, rules)
   let assert Ok(first) = auth.issue(service, Account(1), email, auth.MagicLink)
   let assert Ok(second) = auth.issue(service, Account(1), email, auth.MagicLink)
-  auth.revoke(service, auth.challenge_id(first)) |> should.equal(Ok(Nil))
-  auth.verify(
-    service,
-    auth.challenge_id(first),
-    email,
-    auth.challenge_answer(first),
-  )
+  auth.revoke(service, challenge.id(first.challenge)) |> should.equal(Ok(Nil))
+  auth.verify(service, challenge.id(first.challenge), email, first.answer)
   |> should.equal(Error(auth.Refused(store.Revoked)))
   let assert Ok(_) =
-    auth.verify(
-      service,
-      auth.challenge_id(second),
-      email,
-      auth.challenge_answer(second),
-    )
+    auth.verify(service, challenge.id(second.challenge), email, second.answer)
   stop(runtime)
 }
 
 pub fn invalid_configuration_has_no_effect_test() {
   let assert Ok(runtime) = start(1)
-  auth.new(runtime.store, "app", "login", <<1>>)
-  |> should.equal(Error(auth.WeakKey))
-  auth.new(runtime.store, "", "login", key)
-  |> should.equal(Error(auth.InvalidBinding))
-  let assert Ok(service) = auth.new(runtime.store, "app", "login", key)
-  auth.with_policy(service, 0, 2, 10) |> should.equal(Error(auth.InvalidPolicy))
+  challenge.new("app", "login", <<1>>)
+  |> should.equal(Error(challenge.WeakKey))
+  challenge.new("", "login", key)
+  |> should.equal(Error(challenge.InvalidBinding))
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  challenge.with_policy(rules, 0, 2, 10)
+  |> should.equal(Error(challenge.InvalidPolicy))
+  let service = auth.new(runtime.store, rules)
   auth.issue(service, 1, email, auth.EmailCode(5))
-  |> should.equal(Error(auth.InvalidIssue(auth.InvalidCodeLength)))
+  |> should.equal(Error(auth.InvalidMethod(challenge.InvalidCodeLength)))
   let assert Ok(_) = auth.issue(service, 1, email, auth.EmailCode(6))
   stop(runtime)
 }
@@ -269,8 +258,9 @@ pub fn recovery_expires_without_cleanup_and_cannot_reinsert_after_cleanup_test()
         Error(store.Unknown)
       },
     )
-  let assert Ok(service) = auth.new(unreliable, "app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 5, 20)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 5, 20)
+  let service = auth.new(unreliable, rules)
   let assert Error(auth.IssueUnknown(issue_recovery)) =
     auth.issue(service, 1, email, auth.MagicLink)
   // Obtain the original challenge via a one-time unavailable-ack decorator.
@@ -283,16 +273,12 @@ pub fn recovery_expires_without_cleanup_and_cannot_reinsert_after_cleanup_test()
         False -> value
       }
     })
-  let assert Ok(other) = auth.new(once, "app", "login", key)
-  let assert Ok(other) = auth.with_policy(other, 10, 5, 20)
-  let assert Ok(challenge) = auth.issue(other, 2, email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 5, 20)
+  let other = auth.new(once, rules)
+  let assert Ok(issued) = auth.issue(other, 2, email, auth.MagicLink)
   let assert Error(auth.VerifyUnknown(verify_recovery)) =
-    auth.verify(
-      other,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
+    auth.verify(other, challenge.id(issued.challenge), email, issued.answer)
   clock_set(clock, 1030)
   auth.recover_verify(verify_recovery)
   |> should.equal(Error(auth.Refused(store.Expired)))
@@ -306,32 +292,23 @@ pub fn recovery_expires_without_cleanup_and_cannot_reinsert_after_cleanup_test()
 pub fn unaligned_signing_key_is_refused_test() {
   let assert Ok(runtime) = start(1)
   let invalid = <<"0123456789abcdef0123456789abcdef":utf8, 1:1>>
-  auth.new(runtime.store, "app", "login", invalid)
-  |> should.equal(Error(auth.WeakKey))
+  challenge.new("app", "login", invalid)
+  |> should.equal(Error(challenge.WeakKey))
   stop(runtime)
 }
 
 pub fn observed_expiry_cannot_be_reversed_by_clock_rollback_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(10, fn() { clock_get(clock) })
-  let assert Ok(service) = auth.new(runtime.store, "app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 5, 20)
-  let assert Ok(challenge) = auth.issue(service, 1, email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 5, 20)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
   clock_set(clock, 1010)
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Expired)))
   clock_set(clock, 1000)
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Expired)))
   stop(runtime)
 }
@@ -348,17 +325,13 @@ pub fn wrong_attempt_receipt_survives_later_consumption_test() {
         False -> reply
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "app", "login", key)
-  let assert Ok(challenge) = auth.issue(service, 1, email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(unreliable, rules)
+  let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
   let assert Error(auth.VerifyUnknown(recovery)) =
-    auth.verify(service, auth.challenge_id(challenge), email, "wrong")
+    auth.verify(service, challenge.id(issued.challenge), email, "wrong")
   let assert Ok(_) =
-    auth.verify(
-      service,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   auth.recover_verify(recovery)
   |> should.equal(Error(auth.Refused(store.WrongAnswer)))
   stop(runtime)
@@ -367,8 +340,9 @@ pub fn wrong_attempt_receipt_survives_later_consumption_test() {
 pub fn full_store_evicts_expired_unconsumed_challenges_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(2, fn() { clock_get(clock) })
-  let assert Ok(service) = auth.new(runtime.store, "app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 86_400_000)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 86_400_000)
+  let service = auth.new(runtime.store, rules)
   let assert Ok(_) = auth.issue(service, Account(1), email, auth.MagicLink)
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   auth.issue(service, Account(3), email, auth.MagicLink)
@@ -395,22 +369,17 @@ pub fn full_store_keeps_consumption_receipts_inside_retention_test() {
         False -> result
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 20)
-  let assert Ok(challenge) =
-    auth.issue(service, Account(1), email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
+  let service = auth.new(unreliable, rules)
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
   let assert Error(auth.VerifyUnknown(recovery)) =
-    auth.verify(
-      service,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   clock_set(clock, 1029)
   auth.issue(service, Account(2), email, auth.MagicLink)
   |> should.equal(Error(auth.IssueFailed(store.Capacity)))
   let assert Ok(verified) = auth.recover_verify(recovery)
-  auth.subject(verified) |> should.equal(Account(1))
+  challenge.subject(verified) |> should.equal(Account(1))
   // Retention has ended, so the receipt no longer holds its slot.
   clock_set(clock, 1030)
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
@@ -422,8 +391,9 @@ pub fn store_removes_rows_past_retention_without_a_cleanup_call_test() {
   let assert Ok(runtime) =
     start_with_cleanup_interval(10, fn() { clock_sample(clock) }, 1)
   let backing = runtime.store
-  let assert Ok(service) = auth.new(backing, "app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 2, 20)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
+  let service = auth.new(backing, rules)
   let assert Ok(_) = auth.issue(service, Account(1), email, auth.MagicLink)
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   clock_set(clock, 1030)
@@ -449,20 +419,15 @@ pub fn invalid_capacity_is_refused_before_a_process_starts_test() {
 
 pub fn failed_store_restarts_empty_under_its_name_test() {
   let assert Ok(runtime) = start(10)
-  let assert Ok(service) = auth.new(runtime.store, "app", "login", key)
-  let assert Ok(challenge) =
-    auth.issue(service, Account(1), email, auth.MagicLink)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
   let assert Ok(failed) = process.named(runtime.name)
   process.kill(failed)
   let assert Ok(restarted) = await_restart(runtime.name, failed)
   { restarted != failed } |> should.be_true
   // The same store value reaches the replacement, which holds no rows.
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Missing)))
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   stop(runtime)
@@ -483,28 +448,19 @@ pub fn issue_recovery_cannot_recreate_a_challenge_after_restart_test() {
         False -> result
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "app", "login", key)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(unreliable, rules)
   let assert Error(auth.IssueUnknown(recovery)) =
     auth.issue(service, Account(1), email, auth.MagicLink)
-  let assert Ok(challenge) = auth.recover_issue(recovery)
+  let assert Ok(issued) = auth.recover_issue(recovery)
   let assert Ok(_) =
-    auth.verify(
-      service,
-      auth.challenge_id(challenge),
-      email,
-      auth.challenge_answer(challenge),
-    )
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   let assert Ok(failed) = process.named(runtime.name)
   process.kill(failed)
   let assert Ok(_) = await_restart(runtime.name, failed)
   auth.recover_issue(recovery)
   |> should.equal(Error(auth.IssueFailed(store.IssueExpired)))
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Missing)))
   // A fresh issue reaches the restarted store.
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
@@ -527,34 +483,26 @@ pub fn clock_rollback_cannot_revive_a_discarded_expired_challenge_test() {
         False -> result
       }
     })
-  let assert Ok(service) = auth.new(unreliable, "app", "login", key)
-  let assert Ok(service) = auth.with_policy(service, 10, 5, 20)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 5, 20)
+  let service = auth.new(unreliable, rules)
   let assert Error(auth.IssueUnknown(recovery)) =
     auth.issue(service, Account(1), email, auth.MagicLink)
-  let assert Ok(challenge) = auth.recover_issue(recovery)
+  let assert Ok(issued) = auth.recover_issue(recovery)
   clock_set(clock, 1015)
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Expired)))
   // The full store discards the expired challenge to admit a short-lived one,
   // and cleanup removes that one too.
-  let assert Ok(short) = auth.with_policy(service, 1, 5, 1)
+  let assert Ok(short) = challenge.with_policy(rules, 1, 5, 1)
+  let short = auth.new(unreliable, short)
   let assert Ok(_) = auth.issue(short, Account(2), email, auth.MagicLink)
   clock_set(clock, 1020)
   backing.cleanup(10) |> should.equal(Ok(1))
   clock_set(clock, 1005)
   auth.recover_issue(recovery)
   |> should.equal(Error(auth.IssueFailed(store.IssueExpired)))
-  auth.verify(
-    service,
-    auth.challenge_id(challenge),
-    email,
-    auth.challenge_answer(challenge),
-  )
+  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Missing)))
   let assert Ok(_) = auth.issue(service, Account(3), email, auth.MagicLink)
   stop(runtime)

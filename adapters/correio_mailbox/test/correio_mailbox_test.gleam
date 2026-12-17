@@ -8,6 +8,7 @@ import gleam/http/request
 import gleam/http/response
 import gleam/list
 import gleam/string
+import gleam/time/timestamp
 import gleeunit
 import gleeunit/should
 
@@ -18,7 +19,15 @@ pub fn main() {
 fn mail(subject: String, body: message.Body) {
   let assert Ok(from) = address.parse("sender@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
-  let assert Ok(mail) = message.new(from, to, subject, body)
+  let assert Ok(mail) =
+    message.new(
+      from,
+      to,
+      subject,
+      body,
+      id: message_id(),
+      at: timestamp.from_unix_seconds(1_767_323_045),
+    )
   mail
 }
 
@@ -101,4 +110,9 @@ pub fn mount_paths_are_validated_test() {
   })
   let assert Ok(_) = mailbox.new(capture, at: "/dev/mail-box_2")
   capture.stop(capture) |> should.equal(Ok(Nil))
+}
+
+fn message_id() -> message.MessageId {
+  let assert Ok(id) = message.id("test-message")
+  id
 }

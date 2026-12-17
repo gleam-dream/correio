@@ -4,10 +4,19 @@ import correio/delivery
 import correio/message
 import correio/testing
 import gleeunit/should
+import mail/fixture
 
 fn mail(subject: String) -> message.Message {
   let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) = message.new(a, a, subject, message.Text("body"))
+  let assert Ok(mail) =
+    message.new(
+      a,
+      a,
+      subject,
+      message.Text("body"),
+      id: fixture.id(),
+      at: fixture.at(),
+    )
   mail
 }
 

@@ -1,6 +1,6 @@
 //// The application owns account mapping. These evidence kinds stay distinct.
 
-import correio/passwordless
+import correio/challenge
 import hellhound
 
 pub type AccountId {
@@ -12,10 +12,10 @@ pub type Principal {
   OidcPrincipal(issuer: String, subject: String)
 }
 
-pub fn from_email(evidence: passwordless.Verified(AccountId)) -> Principal {
+pub fn from_email(evidence: challenge.Verified(AccountId)) -> Principal {
   EmailPrincipal(
-    passwordless.subject(evidence),
-    passwordless.authenticated_at(evidence),
+    challenge.subject(evidence),
+    challenge.authenticated_at(evidence),
   )
 }
 

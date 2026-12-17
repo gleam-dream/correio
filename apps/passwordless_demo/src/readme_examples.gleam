@@ -2,6 +2,7 @@
 
 import correio/address
 import correio/capture
+import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless
@@ -10,16 +11,20 @@ import correio/smtp
 import correio/testing
 import gleam/erlang/process
 import gleam/otp/static_supervisor as supervisor
+import gleam/time/timestamp
 
 pub fn send_welcome() -> delivery.Outcome {
   let assert Ok(from) = address.parse("hello@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
+  let assert Ok(id) = message.id("welcome-42")
   let assert Ok(mail) =
     message.new(
       from,
       to,
       "Welcome",
       message.Alternative("Welcome aboard.", "<p>Welcome aboard.</p>"),
+      id:,
+      at: timestamp.system_time(),
     )
   // EHLO names this host; there is no default client name.
   let assert Ok(transport) =
@@ -39,9 +44,8 @@ pub fn service(key: BitArray) {
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(config))
     |> supervisor.start
-  let assert Ok(auth) =
-    passwordless.new(memory.store(challenges), "example-app", "login", key)
-  auth
+  let assert Ok(rules) = challenge.new("example-app", "login", key)
+  passwordless.new(memory.store(challenges), rules)
 }
 
 /// Application callback receives the injected capture sender.

@@ -8,6 +8,7 @@ import correio/delivery
 import correio/message
 import correio/smtp
 import gleam/result
+import gleam/time/timestamp
 
 pub type Next {
   /// The provider accepted the submission. Inbox delivery is unconfirmed.
@@ -38,8 +39,16 @@ pub fn notify(sender: delivery.Sender, mail: message.Message) -> Next {
 fn mail() -> message.Message {
   let assert Ok(from) = address.parse("hello@example.com")
   let assert Ok(to) = address.parse("reader@example.com")
+  let assert Ok(id) = message.id("welcome-42")
   let assert Ok(mail) =
-    message.new(from, to, "Welcome", message.Text("Welcome aboard."))
+    message.new(
+      from,
+      to,
+      "Welcome",
+      message.Text("Welcome aboard."),
+      id:,
+      at: timestamp.from_unix_seconds(1_767_323_045),
+    )
   mail
 }
 
@@ -55,6 +64,12 @@ pub fn run() -> Nil {
   assert notify(sender, mail) == SafeToRetry
   let assert Ok(Nil) = capture.clear(box)
   assert notify(sender, mail) == Done
+  // The receipt carries the identity the application gave the message. A
+  // resend after `OutcomeUnknown` would carry the same one, so a bounce or
+  // reply matches either copy.
+  let assert Ok(Nil) = capture.clear(box)
+  let assert delivery.Accepted(receipt) = sender(mail)
+  assert receipt.message_id == "<welcome-42@example.com>"
   let assert Ok(Nil) = capture.stop(box)
 
   // Scripted senders stand in for provider outcomes without any network.

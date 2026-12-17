@@ -2,10 +2,12 @@
 
 import correio/address
 import correio/capture
+import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless as auth
 import correio_mailbox
+import gleam/bit_array
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/http
@@ -18,6 +20,7 @@ import gleam/otp/factory_supervisor as factory
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import gleam/time/timestamp
 import gleam/uri
 import identity.{type AccountId, AccountId}
 
@@ -90,7 +93,7 @@ type Mode {
 type Verification {
   AwaitingAnswer(Option(String))
   VerificationUnknown(auth.VerifyRecovery(AccountId))
-  Confirmed(auth.Verified(AccountId))
+  Confirmed(challenge.Verified(AccountId))
 }
 
 type Pending {
@@ -332,7 +335,7 @@ fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
       case
         origin_allowed
         && destination_allowed
-        && string.byte_size(destination) <= 320
+        && bit_array.byte_size(bit_array.from_string(destination)) <= 320
       {
         False -> Nil
         True -> {
@@ -401,10 +404,10 @@ fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
     Ok(to) ->
       case auth.issue(job.service, account, job.destination, method) {
         Error(_) -> log_warning("demo: challenge issuance failed")
-        Ok(challenge) ->
-          case sign_in_mail(job, to, challenge) {
+        Ok(issued) ->
+          case sign_in_mail(job, to, issued) {
             Error(_) -> log_warning("demo: the sign-in mail could not be built")
-            Ok(mail) -> record_and_send(job, account, challenge, mail)
+            Ok(mail) -> record_and_send(job, account, issued, mail)
           }
       }
   }
@@ -413,19 +416,19 @@ fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
 fn record_and_send(
   job: IssueJob,
   account: AccountId,
-  challenge: auth.Challenge(AccountId),
+  issued: auth.Issued(AccountId),
   mail: message.Message,
 ) -> Nil {
   let pending =
     Pending(
       account,
-      auth.challenge_id(challenge),
+      challenge.id(issued.challenge),
       job.destination,
       job.browser,
       random_token(),
       job.mode,
       AwaitingAnswer(None),
-      auth.challenge_expires_at(challenge),
+      challenge.expires_at(issued.challenge),
     )
   // The pending state exists before the mail does, so a link opened as soon
   // as it arrives finds it.
@@ -451,28 +454,36 @@ fn record(state: State, pending: Pending) -> #(State, Bool) {
 fn sign_in_mail(
   job: IssueJob,
   to: address.Address,
-  challenge: auth.Challenge(AccountId),
+  issued: auth.Issued(AccountId),
 ) -> Result(message.Message, Nil) {
-  let id = auth.challenge_id(challenge)
+  let id = challenge.id(issued.challenge)
   let body = case job.mode {
-    Link ->
-      job.origin
-      <> "/login?id="
-      <> id
-      <> "&answer="
-      <> auth.challenge_answer(challenge)
+    Link -> job.origin <> "/login?id=" <> id <> "&answer=" <> issued.answer
     Code ->
       "Challenge: "
       <> id
       <> "\nCode: "
-      <> auth.challenge_answer(challenge)
+      <> issued.answer
       <> "\n"
       <> job.origin
       <> "/code?id="
       <> id
   }
   let assert Ok(from) = address.parse("login@example.com")
-  message.new(from, to, "Sign in", message.Text(body))
+  // The mail takes its identity and time from the challenge, so a resend of
+  // this challenge is the same message and a bounce maps to it.
+  use mail_id <- result.try(message.id(id) |> result.replace_error(Nil))
+  message.new(
+    from,
+    to,
+    "Sign in",
+    message.Text(body),
+    id: mail_id,
+    at: timestamp.from_unix_seconds_and_nanoseconds(
+      0,
+      issued.issued_at * 1_000_000,
+    ),
+  )
   |> result.replace_error(Nil)
 }
 
@@ -509,7 +520,8 @@ fn landing(state: State, request: Request) -> #(State, Response) {
     Ok(pending) if pending.mode == Link ->
       case
         pending.id == field(fields, "id")
-        && string.byte_size(field(fields, "answer")) <= 128
+        && bit_array.byte_size(bit_array.from_string(field(fields, "answer")))
+        <= 128
       {
         True -> {
           let pending =
@@ -642,7 +654,7 @@ fn verification_result(
   pending: Pending,
   request: Request,
   now: Int,
-  outcome: Result(auth.Verified(AccountId), auth.VerifyError(AccountId)),
+  outcome: Result(challenge.Verified(AccountId), auth.VerifyError(AccountId)),
 ) -> #(State, Response) {
   case outcome {
     Ok(evidence) -> publish(state, pending, evidence, request, now)
@@ -677,7 +689,7 @@ fn verification_result(
 fn publish(
   state: State,
   pending: Pending,
-  evidence: auth.Verified(AccountId),
+  evidence: challenge.Verified(AccountId),
   request: Request,
   _now: Int,
 ) -> #(State, Response) {
@@ -693,7 +705,7 @@ fn publish(
       response(503, "Session publication pending; retry confirmation"),
     )
     False -> {
-      let publication = auth.verification_id(evidence)
+      let publication = challenge.verification_id(evidence)
       let session_id =
         dict.get(state.publications, publication)
         |> result.unwrap(random_token())
@@ -704,7 +716,7 @@ fn publish(
           session_id,
           Session(
             identity.from_email(evidence),
-            auth.authenticated_at(evidence) + 600_000,
+            challenge.authenticated_at(evidence) + 600_000,
           ),
         )
       let state =

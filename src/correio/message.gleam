@@ -1,4 +1,9 @@
 //// Immutable message construction. Delivery admission applies resource limits.
+////
+//// A message carries its identity and its time, both chosen by the caller:
+//// rendering reads no clock and generates nothing, so the same message always
+//// renders to the same bytes. Sending the same message twice, for example
+//// after an uncertain outcome, sends the same `Message-ID` and `Date`.
 
 import correio/address.{type Address}
 import gleam/bit_array
@@ -6,6 +11,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set
 import gleam/string
+import gleam/time/timestamp.{type Timestamp}
 
 pub type Body {
   Text(String)
@@ -40,9 +46,19 @@ pub opaque type Message {
   Message(View)
 }
 
+/// The left-hand side of a `Message-ID`. The right-hand side is the From
+/// address's domain, so the identifier names a domain that belongs to the
+/// sender (RFC 5322 section 3.6.4).
+pub opaque type MessageId {
+  MessageId(local: String)
+}
+
 /// A read-only projection. Constructing a View cannot construct a Message.
+/// `message_id` is the `Message-ID` header value, angle brackets included.
 pub type View {
   View(
+    message_id: String,
+    at: Timestamp,
     from: Address,
     to: List(Address),
     cc: List(Address),
@@ -57,6 +73,8 @@ pub type View {
 }
 
 pub type MessageError {
+  InvalidMessageId
+  InvalidDate
   InvalidSubject
   EmptyBody
   InvalidHeader
@@ -123,18 +141,72 @@ pub fn limits(
   }
 }
 
+/// The left-hand side of a `Message-ID`: 1 to 512 bytes of RFC 5322
+/// dot-atom text (letters, digits, ``!#$%&'*+-/=?^_`{|}~``, and single dots
+/// between them). Derive it from something the caller already names, such as
+/// a record identifier, so a retried send carries the same identity.
+pub fn id(local: String) -> Result(MessageId, MessageError) {
+  case valid_message_id_local(local) {
+    True -> Ok(MessageId(local))
+    False -> Error(InvalidMessageId)
+  }
+}
+
+/// `id` becomes the `Message-ID`, with the From address's domain on its
+/// right-hand side, and `at` the `Date`, to the second, in UTC. `at` must lie
+/// in the years 1900 through 9999.
 pub fn new(
   from from: Address,
   to to: Address,
   subject subject: String,
   body body: Body,
+  id id: MessageId,
+  at at: Timestamp,
 ) -> Result(Message, MessageError) {
+  let #(seconds, _) = timestamp.to_unix_seconds_and_nanoseconds(at)
   case safe_header(subject), body_valid(body) {
     False, _ -> Error(InvalidSubject)
     _, False -> Error(EmptyBody)
+    _, _ if seconds < earliest_date || seconds > latest_date ->
+      Error(InvalidDate)
     True, True ->
-      Ok(Message(View(from, [to], [], [], subject, body, None, from, [], [])))
+      Ok(
+        Message(
+          View(
+            message_id: "<" <> id.local <> "@" <> domain(from) <> ">",
+            at:,
+            from:,
+            to: [to],
+            cc: [],
+            bcc: [],
+            subject:,
+            body:,
+            reply_to: None,
+            envelope_sender: from,
+            headers: [],
+            attachments: [],
+          ),
+        ),
+      )
   }
+}
+
+/// 1900-01-01T00:00:00Z and 9999-12-31T23:59:59Z: RFC 5322 dates have a
+/// four-digit year of at least 1900.
+const earliest_date = -2_208_988_800
+
+const latest_date = 253_402_300_799
+
+fn domain(address: Address) -> String {
+  case string.split_once(address.email(address), "@") {
+    Ok(#(_, domain)) -> domain
+    Error(Nil) -> ""
+  }
+}
+
+/// The `Message-ID` header value, angle brackets included.
+pub fn message_id(message: Message) -> String {
+  view(message).message_id
 }
 
 fn body_valid(body: Body) -> Bool {
@@ -292,14 +364,16 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
     })
   let header_values =
     list.flatten([
-      [v.subject],
+      [v.subject, v.message_id],
       names,
       list.flat_map(v.headers, fn(h) { [h.0, h.1] }),
       list.map(v.attachments, fn(a) { a.filename }),
     ])
   let body_bytes = case v.body {
-    Text(t) | Html(t) -> string.byte_size(t)
-    Alternative(t, h) -> string.byte_size(t) + string.byte_size(h)
+    Text(t) | Html(t) -> bit_array.byte_size(bit_array.from_string(t))
+    Alternative(t, h) ->
+      bit_array.byte_size(bit_array.from_string(t))
+      + bit_array.byte_size(bit_array.from_string(h))
   }
   let attachment_bytes =
     list.fold(v.attachments, 0, fn(total, a) {
@@ -311,7 +385,9 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
   // Reserve an upper bound for base64, encoded words, parameter escaping,
   // boundaries and fixed MIME headers before allocating the serialized body.
   let metadata_bytes =
-    list.fold(header_values, 0, fn(n, v) { n + string.byte_size(v) })
+    list.fold(header_values, 0, fn(n, v) {
+      n + bit_array.byte_size(bit_array.from_string(v))
+    })
   let encoded_bound =
     2000
     + 2
@@ -332,7 +408,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
     _ ->
       case
         list.any(header_values, fn(h) {
-          string.byte_size(h) > limits.header_bytes
+          bit_array.byte_size(bit_array.from_string(h)) > limits.header_bytes
         }),
         list.any(v.attachments, fn(a) {
           bit_array.byte_size(a.bytes) > limits.attachment_bytes
@@ -370,3 +446,6 @@ fn valid_content_type(value: String) -> Bool
 
 @external(erlang, "correio_mail_ffi", "valid_content_id")
 fn valid_content_id(value: String) -> Bool
+
+@external(erlang, "correio_mail_ffi", "valid_message_id_local")
+fn valid_message_id_local(value: String) -> Bool

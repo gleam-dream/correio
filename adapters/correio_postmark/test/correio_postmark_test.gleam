@@ -5,9 +5,10 @@ import correio_postmark as postmark
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
+import gleam/time/timestamp
 import gleeunit
 import gleeunit/should
 import http_gun
@@ -78,6 +79,8 @@ fn mail() -> message.Message {
       b,
       "Hello",
       message.Alternative("Hello", "<p>Hello</p><img src=\"cid:logo\">"),
+      id: message_id(),
+      at: timestamp.from_unix_seconds(1_767_323_045),
     )
   message.add_bcc(mail, hidden)
 }
@@ -119,8 +122,8 @@ pub fn native_postmark_request_preserves_capabilities_test() {
     |> postmark.track_links(postmark.NoLinks)
   let assert delivery.Accepted(receipt) = postmark.send(config, mail, options)
   receipt.provider_id |> should.equal(Some("provider-local-id"))
-  // Postmark writes its own Message-ID header, so Correio has none to report.
-  receipt.message_id |> should.equal(None)
+  // Postmark is given the message's own Message-ID, and the receipt echoes it.
+  receipt.message_id |> should.equal("<test-message@example.com>")
   list.length(receipt.recipients) |> should.equal(2)
   let #(head, body) = report(peer)
   string.starts_with(head, "POST /email HTTP/1.1\r\n") |> should.be_true
@@ -138,14 +141,27 @@ pub fn native_postmark_request_preserves_capabilities_test() {
         decode.success(#(cid, content))
       }),
     )
-    decode.success(#(bcc, tag, stream, tracking, attachments))
+    use headers <- decode.field(
+      "Headers",
+      decode.list({
+        use name <- decode.field("Name", decode.string)
+        use value <- decode.field("Value", decode.string)
+        decode.success(#(name, value))
+      }),
+    )
+    decode.success(#(bcc, tag, stream, tracking, attachments, headers))
   }
   json.parse(body, decoder)
   |> should.equal(
     Ok(
-      #("private@example.com", "login", "outbound", "None", [
-        #("cid:logo", "AP8="),
-      ]),
+      #(
+        "private@example.com",
+        "login",
+        "outbound",
+        "None",
+        [#("cid:logo", "AP8=")],
+        [#("Message-ID", "<test-message@example.com>")],
+      ),
     ),
   )
   no_open_bodies(client, now_ms() + 1000) |> should.be_true
@@ -347,4 +363,9 @@ pub fn provider_options_reject_unbounded_or_invalid_values_test() {
   postmark.response_limit(config, 0)
   |> should.equal(Error(postmark.InvalidResponseLimit))
   http_gun.stop(client)
+}
+
+fn message_id() -> message.MessageId {
+  let assert Ok(id) = message.id("test-message")
+  id
 }

@@ -1,5 +1,5 @@
 -module(correio_mail_ffi).
--export([parse_mailbox/1, safe_header/1, valid_header_name/1, valid_custom_header/2, valid_content_type/1, valid_content_id/1, encode/8]).
+-export([parse_mailbox/1, safe_header/1, valid_header_name/1, valid_custom_header/2, valid_content_type/1, valid_content_id/1, valid_message_id_local/1, encode/10]).
 
 %% The quoted-printable escape of each byte value, indexed by value + 1.
 -define(ESCAPED, {
@@ -61,27 +61,26 @@ valid_content_type(Value) -> byte_size(Value) =< 127 andalso
     not lists:member(hd(binary:split(string:lowercase(Value), <<"/">>)), [<<"message">>,<<"multipart">>]) andalso
     matches(Value, <<"\\A[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\\z">>).
 valid_content_id(Value) -> byte_size(Value) > 0 andalso byte_size(Value) =< 254 andalso matches(Value, <<"\\A[A-Za-z0-9][A-Za-z0-9@._+-]*\\z">>).
+%% RFC 5322 id-left as dot-atom-text: atoms of atext joined by single dots.
+valid_message_id_local(Value) -> byte_size(Value) > 0 andalso byte_size(Value) =< 512 andalso
+    matches(Value, <<"\\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\\z">>).
 matches(Value, Pattern) -> re:run(Value, Pattern, [{capture, none}]) =:= match.
 
-%% Returns the message bytes and the Message-ID written into them.
-encode(From, To, Cc, Subject, Body, ReplyTo, Headers, Attachments) ->
+%% Returns the message bytes. The output is a function of the arguments alone:
+%% the Message-ID and the Date (Unix seconds) come from the caller, and each
+%% multipart boundary is derived from the parts it separates.
+encode(MessageId, Seconds, From, To, Cc, Subject, Body, ReplyTo, Headers, Attachments) ->
     try
-        %% RFC 5322 section 3.6.4: the right-hand side names a domain that
-        %% belongs to the generator. The author's domain does; the random
-        %% left-hand side makes the identifier unique within it.
-        {FromEmail, _} = From,
-        [_, FromDomain] = string:split(FromEmail, <<"@">>, trailing),
-        MessageId = <<"<", (unique())/binary, "@", FromDomain/binary, ">">>,
         Base = [{<<"From">>, mailbox(From)}, {<<"To">>, mailboxes(To)}]
             ++ optional_header(<<"Cc">>, Cc)
             ++ case ReplyTo of none -> []; {some, A} -> [{<<"Reply-To">>, mailbox(A)}] end
             ++ [{<<"Subject">>, subject(Subject)}, {<<"MIME-Version">>, <<"1.0">>},
-                {<<"Date">>, mail_date()}, {<<"Message-ID">>, MessageId}]
+                {<<"Date">>, mail_date(Seconds)}, {<<"Message-ID">>, MessageId}]
             ++ Headers,
         {Inline, Files} = lists:partition(fun({_,_,_,D}) -> element_or_atom(D) =:= inline end, Attachments),
         Content = body_with_inline(Body, Inline),
         Mixed = case Attachments of [] -> Content; _ -> multipart(<<"mixed">>, [Content | [attachment(A) || A <- Files]]) end,
-        {ok, {iolist_to_binary([headers(Base), Mixed]), MessageId}}
+        {ok, iolist_to_binary([headers(Base), Mixed])}
     catch _:_ -> {error, encoding_failed} end.
 
 element_or_atom(T) when is_tuple(T) -> element(1,T);
@@ -243,8 +242,12 @@ run(Line, Start, Pos, Acc) -> [binary_part(Line, Start, Pos - Start) | Acc].
 leaf(Type, Extra, Bytes) -> [headers([{<<"Content-Type">>, Type}, {<<"Content-Transfer-Encoding">>, <<"base64">>}] ++ Extra), <<"\r\n">>, base64_lines(base64:encode(Bytes)), <<"\r\n">>].
 base64_lines(<<Chunk:76/binary, Rest/binary>>) -> [Chunk, <<"\r\n">>, base64_lines(Rest)];
 base64_lines(Rest) -> Rest.
+%% The boundary is a digest of the subtype and the parts it separates, so the
+%% same parts always get the same boundary. Content that contains the
+%% delimiter would have to contain its own digest.
 multipart(Subtype, Parts) ->
-    Boundary = <<"correio_", (unique())/binary>>,
+    Digest = crypto:hash(sha256, [Subtype, 0, [[integer_to_binary(iolist_size(P)), 0, P] || P <- Parts]]),
+    Boundary = <<"correio_", (binary:encode_hex(binary:part(Digest, 0, 18), lowercase))/binary>>,
     [<<"Content-Type: multipart/">>, Subtype, <<"; boundary=\"">>, Boundary, <<"\"\r\n\r\n">>,
      [[<<"--">>, Boundary, <<"\r\n">>, P, <<"\r\n">>] || P <- Parts], <<"--">>, Boundary, <<"--\r\n">>].
 attachment({Filename, ContentType, Bytes, Disposition}) ->
@@ -263,9 +266,8 @@ filename_parameters(Name) ->
 percent(C) -> io_lib:format("%~2.16.0B", [C]).
 chunks([], _) -> [];
 chunks(List, N) -> {Head,Tail} = lists:split(min(N,length(List)),List), [Head | chunks(Tail,N)].
-unique() -> binary:encode_hex(crypto:strong_rand_bytes(18), lowercase).
-mail_date() ->
-    {{Y,M,D},{H,Min,S}} = calendar:universal_time(),
+mail_date(Seconds) ->
+    {{Y,M,D},{H,Min,S}} = calendar:system_time_to_universal_time(Seconds, second),
     Days = {"Mon","Tue","Wed","Thu","Fri","Sat","Sun"},
     Months = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"},
     io_lib:format("~s, ~2..0B ~s ~4..0B ~2..0B:~2..0B:~2..0B +0000", [element(calendar:day_of_the_week(Y,M,D),Days),D,element(M,Months),Y,H,Min,S]).

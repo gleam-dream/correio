@@ -6,9 +6,12 @@ import gleam/bit_array
 import gleam/list
 import gleam/option.{type Option}
 import gleam/result
+import gleam/time/timestamp
 
 /// A serialized message and the Message-ID header value written into it,
-/// angle brackets included. Each render generates a new Message-ID.
+/// angle brackets included. Rendering is a pure function of the message: the
+/// `Message-ID` and `Date` are the ones the message carries, and the same
+/// message always renders to the same bytes.
 pub type Rendered {
   Rendered(bytes: BitArray, message_id: String)
 }
@@ -31,7 +34,10 @@ pub fn render_with_limits(
       let a = message.attachment_view(a)
       #(a.filename, a.content_type, a.bytes, a.disposition)
     })
-  use #(bytes, message_id) <- result.try(encode(
+  let #(seconds, _) = timestamp.to_unix_seconds_and_nanoseconds(v.at)
+  use bytes <- result.try(encode(
+    v.message_id,
+    seconds,
     #(address.email(v.from), address.name(v.from)),
     addresses(v.to),
     addresses(v.cc),
@@ -43,7 +49,7 @@ pub fn render_with_limits(
     attachments,
   ))
   case bit_array.byte_size(bytes) <= message.maximum_submission_bytes(limits) {
-    True -> Ok(Rendered(bytes, message_id))
+    True -> Ok(Rendered(bytes, v.message_id))
     False -> Error(message.SubmissionTooLarge)
   }
 }
@@ -57,6 +63,8 @@ fn gleam_option_map(value: Option(a), f: fn(a) -> b) -> Option(b) {
 
 @external(erlang, "correio_mail_ffi", "encode")
 fn encode(
+  message_id: String,
+  seconds: Int,
   from: #(String, Option(String)),
   to: List(#(String, Option(String))),
   cc: List(#(String, Option(String))),
@@ -65,4 +73,4 @@ fn encode(
   reply_to: Option(#(String, Option(String))),
   headers: List(#(String, String)),
   attachments: List(#(String, String, BitArray, message.Disposition)),
-) -> Result(#(BitArray, String), MessageError)
+) -> Result(BitArray, MessageError)

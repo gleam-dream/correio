@@ -51,7 +51,7 @@
       )),
       component(name: "Passwordless", mission: "Issue and verify challenges with one atomic consumption over an injected store.", tint: "violet", answers: answers-data(
         responsibility: [Challenge generation, verification, revocation, recovery, and the memory and PostgreSQL stores. See #ctx("passwordless").],
-        interface: [A validated service, opaque values, and a typed store port.],
+        interface: [A validated service, opaque values, a typed store port, and the same challenge rules as pure functions.],
         failure: [Refusal and uncertain mutation stay distinct infrastructure outcomes.],
       )),
       component(name: "Browser demo", mission: "Compose both contexts into a local browser login journey.", tint: "teal", answers: answers-data(

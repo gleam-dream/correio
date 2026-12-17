@@ -67,7 +67,7 @@ pub fn new(
 ) -> Result(Config, ConfigError) {
   case
     server_token != ""
-    && string.byte_size(server_token) <= 512
+    && bit_array.byte_size(bit_array.from_string(server_token)) <= 512
     && ascii_visible(server_token)
   {
     True ->
@@ -133,14 +133,21 @@ pub fn options() -> Options {
 
 /// Tag admission uses a conservative 1,000-byte bound.
 pub fn tag(options: Options, value: String) -> Result(Options, ConfigError) {
-  case safe_text(value) && string.byte_size(value) <= 1000 {
+  case
+    safe_text(value)
+    && bit_array.byte_size(bit_array.from_string(value)) <= 1000
+  {
     True -> Ok(Options(..options, tag: Some(value)))
     False -> Error(InvalidTag)
   }
 }
 
 pub fn stream(options: Options, value: String) -> Result(Options, ConfigError) {
-  case value != "" && string.byte_size(value) <= 30 && ascii_visible(value) {
+  case
+    value != ""
+    && bit_array.byte_size(bit_array.from_string(value)) <= 30
+    && ascii_visible(value)
+  {
     True -> Ok(Options(..options, stream: Some(value)))
     False -> Error(InvalidStream)
   }
@@ -159,8 +166,8 @@ pub fn metadata(
     |> list.append([#(key, value)])
   case
     key != ""
-    && string.byte_size(key) <= 80
-    && string.byte_size(value) <= 1000
+    && bit_array.byte_size(bit_array.from_string(key)) <= 80
+    && bit_array.byte_size(bit_array.from_string(value)) <= 1000
     && safe_text(key)
     && safe_text(value)
     && list.length(entries) <= 20
@@ -254,8 +261,8 @@ fn prepare(
     False ->
       case
         count <= 50
-        && string.byte_size(v.subject) <= 2000
-        && string.byte_size(mailbox(v.from)) <= 255
+        && bit_array.byte_size(bit_array.from_string(v.subject)) <= 2000
+        && bit_array.byte_size(bit_array.from_string(mailbox(v.from))) <= 255
         && raw_bytes <= 10_000_000
       {
         False -> Error(delivery.ProviderLimitExceeded)
@@ -278,9 +285,11 @@ fn prepare(
             #("Cc", json.string(mailboxes(v.cc))),
             #("Bcc", json.string(mailboxes(v.bcc))),
             #("Subject", json.string(v.subject)),
+            // Postmark keeps a Message-ID passed as a header, so the
+            // message keeps the identity its caller gave it.
             #(
               "Headers",
-              json.array(v.headers, fn(h) {
+              json.array([#("Message-ID", v.message_id), ..v.headers], fn(h) {
                 json.object([
                   #("Name", json.string(h.0)),
                   #("Value", json.string(h.1)),
@@ -305,21 +314,27 @@ fn prepare(
 
 fn raw_content_bytes(v: message.View) -> Int {
   let body = case v.body {
-    message.Text(t) | message.Html(t) -> string.byte_size(t)
-    message.Alternative(t, h) -> string.byte_size(t) + string.byte_size(h)
+    message.Text(t) | message.Html(t) ->
+      bit_array.byte_size(bit_array.from_string(t))
+    message.Alternative(t, h) ->
+      bit_array.byte_size(bit_array.from_string(t))
+      + bit_array.byte_size(bit_array.from_string(h))
   }
   let files =
     list.fold(v.attachments, 0, fn(n, a) {
       let a = message.attachment_view(a)
       n
       + bit_array.byte_size(a.bytes)
-      + string.byte_size(a.filename)
-      + string.byte_size(a.content_type)
+      + bit_array.byte_size(bit_array.from_string(a.filename))
+      + bit_array.byte_size(bit_array.from_string(a.content_type))
       + 100
     })
   let headers =
-    list.fold(v.headers, 0, fn(n, h) {
-      n + string.byte_size(h.0) + string.byte_size(h.1) + 10
+    list.fold([#("Message-ID", v.message_id), ..v.headers], 0, fn(n, h) {
+      n
+      + bit_array.byte_size(bit_array.from_string(h.0))
+      + bit_array.byte_size(bit_array.from_string(h.1))
+      + 10
     })
   let addresses =
     list.flatten([
@@ -333,8 +348,14 @@ fn raw_content_bytes(v: message.View) -> Int {
       },
     ])
   let address_bytes =
-    list.fold(addresses, 0, fn(n, a) { n + string.byte_size(mailbox(a)) + 10 })
-  body + files + headers + address_bytes + string.byte_size(v.subject)
+    list.fold(addresses, 0, fn(n, a) {
+      n + bit_array.byte_size(bit_array.from_string(mailbox(a))) + 10
+    })
+  body
+  + files
+  + headers
+  + address_bytes
+  + bit_array.byte_size(bit_array.from_string(v.subject))
 }
 
 fn mailbox(a: address.Address) -> String {
@@ -422,10 +443,14 @@ fn response(
       }
       case json.parse_bits(body, decoder) {
         Ok(#(0, id)) ->
-          case id != "" && string.byte_size(id) <= 256 && safe_text(id) {
+          case
+            id != ""
+            && bit_array.byte_size(bit_array.from_string(id)) <= 256
+            && safe_text(id)
+          {
             True ->
               delivery.Accepted(delivery.Receipt(
-                message_id: None,
+                message_id: message.message_id(mail),
                 provider_id: Some(id),
                 recipients: message.envelope(mail).1,
               ))
