@@ -1,11 +1,11 @@
 # Correio
 
-> **Version 0.3.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.2. It also holds the guide from 0.1 to 0.2.
+> **Version 0.4.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.3. It also holds the guides from 0.1 to 0.2 and from 0.2 to 0.3.
 >
-> - `smtp.starttls`, `smtp.implicit_tls`, and `smtp.local_test` take the client name sent in EHLO as a required third argument, and refuse an invalid one with `InvalidClientName`.
-> - The generated `Message-ID` ends in the From address's domain, no longer in `correio.invalid`.
-> - A wrong answer to a consumed, revoked, or expired challenge returns `WrongAnswer`, no longer the challenge's state.
-> - The adapters (`correio_postgres`, `correio_postmark`, `correio_mailbox`) at 0.2.0 require Correio 0.2. Version 0.2.1 of each accepts Correio 0.3; an application that installs one raises its `ref` to the `-v0.2.1` tag in the same change.
+> - `message.new` takes the message's `id` and `at` from the caller, and rendering is a pure function of the message.
+> - `delivery.Receipt.message_id` is a `String`: the message's own `Message-ID`, from every transport.
+> - The passwordless service is a layer over the new pure `correio/challenge` module, which holds its configuration, challenge, evidence, and errors.
+> - The adapters at 0.2.1 require Correio 0.3 or earlier. `correio_postmark` 0.3.0, `correio_mailbox` 0.3.0, and `correio_postgres` 0.2.2 accept Correio 0.4; an application that installs one raises its `ref` to that tag in the same change.
 
 [![CI](https://github.com/gleam-dream/correio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/correio/actions/workflows/ci.yml)
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
