@@ -24,7 +24,11 @@ target = "erlang"
 $name = { path = "$root/$adapter" }
 EOF
   for package in "${shared[@]}"; do
-    if grep -q "^$package = " "$adapter/gleam.toml"; then
+    # An adapter that takes a shared package by path builds against this
+    # checkout's copy and has no range to go stale; pinning the Hex release
+    # beside it would only clash with that copy while the core is ahead of Hex.
+    if grep -q "^$package = " "$adapter/gleam.toml" &&
+      ! grep -q "^$package = { *path *=" "$adapter/gleam.toml"; then
       newest=$(curl -fsS "https://hex.pm/api/packages/$package" |
         python3 -c 'import json, sys; print(json.load(sys.stdin)["latest_stable_version"])')
       echo "$package = \"== $newest\"" >>"$work/gleam.toml"
