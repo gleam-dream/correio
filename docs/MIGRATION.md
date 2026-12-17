@@ -139,7 +139,10 @@ let at =
 
 ## 4. The adapters
 
-`correio_postmark` and `correio_mailbox` build against Correio 0.4 and move with it. Raise their `ref` to the release tags that accept Correio 0.4 in the same change as the `correio` range. `correio_postgres` uses only the store protocol, which did not change.
+Every adapter at 0.2.1 requires `correio >= 0.2.0 and < 0.4.0`, so an application that installs one cannot resolve Correio 0.4 beside it. Each adapter has a release that accepts Correio 0.4; raise its `ref` to that release's tag in the same change as the `correio` range, and name each installed adapter in the update command, as in `gleam deps update correio correio_postgres`.
+
+- `correio_postmark` and `correio_mailbox` build against Correio 0.4 and move with it.
+- `correio_postgres` uses only the store protocol, which did not change. Its release for Correio 0.4 changes only its range, to `correio >= 0.2.0 and < 0.5.0`; the schema, stored rows, and its own API are the same, so a database migrated by 0.2.1 needs no migration.
 
 ## Checklist for 0.4
 
