@@ -49,13 +49,11 @@ through `verify` and `revoke`. It wraps the store protocol's
 
 A challenge is kept as plain data, and that data is the store protocol's
 `Row`: `challenge.to_stored` returns it, and `challenge.from_stored(config,
-row)` is the checked way back. `from_stored` refuses a row issued for another
-scope or purpose, a malformed identifier, destination, or verifier, expiry not
-before retention or retention longer than 30 days, attempt accounting outside
-the policy range or with malformed or repeated wrong commands, and a
-consumption that is malformed, at or after expiry, or by a command recorded as
-wrong. The stored form contains the keyed verifier of the answer, never the
-answer, so it is as sensitive as a store's rows.
+row)` is the checked way back. `from_stored` refuses a row bound to another
+scope or purpose and any row the rules could not have produced, so a restored
+challenge keeps every invariant an issued one has; the API documentation
+lists the checks. The stored form contains the keyed verifier of the answer,
+never the answer, so it is as sensitive as a store's rows.
 
 One successful verification holds only if the caller serializes the
 operations on one challenge and stores the challenge each operation returns
@@ -98,10 +96,9 @@ design state this obligation.
   renamed function and type.
 - A store that returns a row `challenge.from_stored` refuses fails issuance
   as incompatible data.
-- A caller-supplied identifier follows the binding bounds (nonempty, at most
-  320 bytes, no null or line breaks), so it need not have the service's
-  generated form. A caller-supplied answer is 1 through 128 bytes; its
-  randomness is the caller's responsibility.
+- A caller-supplied identifier follows the bounds of a binding, so it need
+  not have the service's generated form. A caller-supplied answer is checked
+  only for its bounds; its randomness is the caller's responsibility.
 - Any storage can keep a challenge through its own codec for `store.Row`,
   without a codec dependency in Correio. A change to `Row` changes the stored
   form of both adapters and pure callers.
