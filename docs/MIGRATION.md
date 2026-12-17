@@ -141,11 +141,11 @@ let at =
 
 Every adapter at 0.2.1 requires `correio >= 0.2.0 and < 0.4.0`, so an application that installs one cannot resolve Correio 0.4 beside it. Raise each installed adapter's `ref` to its release for Correio 0.4 in the same change as the `correio` range:
 
-| Adapter            | Release for Correio 0.4 | Requires                                                   |
-| ------------------ | ----------------------- | ---------------------------------------------------------- |
+| Adapter            | Release for Correio 0.4 | Requires                                                        |
+| ------------------ | ----------------------- | --------------------------------------------------------------- |
 | `correio_postmark` | 0.3.0                   | `correio >= 0.4.0 and < 0.5.0`, `http_gun >= 0.4.0 and < 0.6.0` |
-| `correio_mailbox`  | 0.3.0                   | `correio >= 0.4.0 and < 0.5.0`                             |
-| `correio_postgres` | 0.2.2                   | `correio >= 0.2.0 and < 0.5.0`                             |
+| `correio_mailbox`  | 0.3.0                   | `correio >= 0.4.0 and < 0.5.0`                                  |
+| `correio_postgres` | 0.2.2                   | `correio >= 0.2.0 and < 0.5.0`                                  |
 
 ```toml
 correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.3.0", path = "adapters/correio_postmark" }
