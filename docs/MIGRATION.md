@@ -139,10 +139,22 @@ let at =
 
 ## 4. The adapters
 
-Every adapter at 0.2.1 requires `correio >= 0.2.0 and < 0.4.0`, so an application that installs one cannot resolve Correio 0.4 beside it. Each adapter has a release that accepts Correio 0.4; raise its `ref` to that release's tag in the same change as the `correio` range, and name each installed adapter in the update command, as in `gleam deps update correio correio_postgres`.
+Every adapter at 0.2.1 requires `correio >= 0.2.0 and < 0.4.0`, so an application that installs one cannot resolve Correio 0.4 beside it. Raise each installed adapter's `ref` to its release for Correio 0.4 in the same change as the `correio` range:
 
-- `correio_postmark` and `correio_mailbox` build against Correio 0.4 and move with it.
-- `correio_postgres` uses only the store protocol, which did not change. Its release for Correio 0.4 changes only its range, to `correio >= 0.2.0 and < 0.5.0`; the schema, stored rows, and its own API are the same, so a database migrated by 0.2.1 needs no migration.
+| Adapter            | Release for Correio 0.4 | Requires                                                        |
+| ------------------ | ----------------------- | --------------------------------------------------------------- |
+| `correio_postmark` | 0.3.0                   | `correio >= 0.4.0 and < 0.5.0`, `http_gun >= 0.4.0 and < 0.6.0` |
+| `correio_mailbox`  | 0.3.0                   | `correio >= 0.4.0 and < 0.5.0`                                  |
+| `correio_postgres` | 0.2.2                   | `correio >= 0.2.0 and < 0.5.0`                                  |
+
+```toml
+correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.3.0", path = "adapters/correio_postmark" }
+```
+
+Name each installed adapter in the update command, as in `gleam deps update correio correio_postgres`.
+
+- `correio_postmark` and `correio_mailbox` build against Correio 0.4 and move with it. `correio_postmark` 0.3.0 passes the message's `Message-ID` to Postmark, and its receipts echo it (section 2). It also admits HTTP Gun 0.5, whose only breaking change is in `http_gun/testing`.
+- `correio_postgres` uses only the store protocol, which did not change. Version 0.2.2 changes only its range, to `correio >= 0.2.0 and < 0.5.0`; the schema, stored rows, and its own API are the same, so a database migrated by 0.2.1 needs no migration.
 
 ## Checklist for 0.4
 
@@ -150,7 +162,7 @@ Every adapter at 0.2.1 requires `correio >= 0.2.0 and < 0.4.0`, so an applicatio
 - [ ] Read `receipt.message_id` as a `String`, and build receipts with the message's own identifier (section 2).
 - [ ] Build the passwordless service from a `challenge.Config`, and read issued challenges and evidence through `correio/challenge` (section 3).
 - [ ] Name and date challenge mail with `challenge.id(issued.challenge)` and `issued.issued_at` (section 3).
-- [ ] Raise `correio` and the adapters you install together (section 4).
+- [ ] Raise `correio` to `>= 0.4.0 and < 0.5.0`, and raise every adapter you install to its tag from section 4 in the same change (section 4).
 
 # Migrating from Correio 0.2 to 0.3
 
