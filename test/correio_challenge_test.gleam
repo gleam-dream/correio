@@ -429,7 +429,8 @@ pub fn the_stored_form_round_trips_test() {
   let #(once, _) = verify(issued(), "a", "000000", 1001)
   let #(spent, _) = verify(once, "first", answer, 1005)
   let #(withdrawn, _) = challenge.revoke(config(), issued(), now: 1001)
-  list.each([issued(), once, spent, withdrawn], fn(original) {
+  let #(exhausted, _) = verify(once, "b", "000000", 1002)
+  list.each([issued(), once, spent, withdrawn, exhausted], fn(original) {
     let stored = challenge.to_stored(original)
     let assert Ok(restored) = challenge.from_stored(config(), stored)
     challenge.to_stored(restored) |> should.equal(stored)
@@ -510,6 +511,7 @@ pub fn a_malformed_stored_form_is_refused_test() {
       challenge.InconsistentAttempts,
     ),
     #(store.Row(..once, failed_commands: [""]), challenge.InconsistentAttempts),
+    #(store.Row(..stored, attempts: 0), challenge.InconsistentAttempts),
     #(
       store.Row(..stored, status: store.Spent("first", 1010)),
       challenge.InconsistentStatus,
@@ -520,6 +522,15 @@ pub fn a_malformed_stored_form_is_refused_test() {
     ),
     #(
       store.Row(..once, status: store.Spent("a", 1005)),
+      challenge.InconsistentStatus,
+    ),
+    #(
+      store.Row(
+        ..once,
+        attempts: 0,
+        failed_commands: ["a", "b"],
+        status: store.Spent("winner", 1005),
+      ),
       challenge.InconsistentStatus,
     ),
   ]

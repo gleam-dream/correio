@@ -82,10 +82,10 @@ pub type StoredError {
   /// Expiry is not before retention, or retention lasts more than 30 days.
   InconsistentTimes
   /// Attempts or recorded wrong commands are out of bounds, malformed, or
-  /// repeated.
+  /// repeated, or together account for no attempt at all.
   InconsistentAttempts
-  /// A consumption that is malformed, at or after expiry, or by a command
-  /// recorded as wrong.
+  /// A consumption that is malformed, at or after expiry, by a command
+  /// recorded as wrong, or with no attempt left.
   InconsistentStatus
 }
 
@@ -246,6 +246,7 @@ pub fn from_stored(
 ) -> Result(Challenge(a), StoredError) {
   let attempts_ok =
     stored.attempts >= 0
+    && stored.attempts + list.length(stored.failed_commands) >= 1
     && stored.attempts + list.length(stored.failed_commands) <= 100
     && list.all(stored.failed_commands, valid_binding)
     && list.length(list.unique(stored.failed_commands))
@@ -253,6 +254,7 @@ pub fn from_stored(
   let status_ok = case stored.status {
     store.Spent(command, at) ->
       valid_binding(command)
+      && stored.attempts > 0
       && at < stored.expires_at
       && !list.contains(stored.failed_commands, command)
     store.Active | store.Withdrawn | store.TimedOut -> True
