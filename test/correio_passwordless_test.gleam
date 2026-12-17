@@ -178,6 +178,23 @@ pub fn issue_recovery_capacity_cleanup_and_stop_test() {
   |> should.equal(Error(auth.IssueFailed(store.Unavailable)))
 }
 
+/// A store that returns a row the rules could not have produced fails the
+/// issue as incompatible data, so no challenge is handed to the application.
+pub fn a_store_row_the_rules_refuse_fails_the_issue_test() {
+  let assert Ok(runtime) = start(20)
+  let backing = runtime.store
+  let corrupting =
+    store.Store(..backing, issue: fn(command) {
+      backing.issue(command)
+      |> result.map(fn(row) { store.Row(..row, verifier: "not-a-verifier") })
+    })
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  auth.new(corrupting, rules)
+  |> auth.issue(Account(7), email, auth.MagicLink)
+  |> should.equal(Error(auth.IssueFailed(store.IncompatibleData)))
+  stop(runtime)
+}
+
 pub fn revoke_and_new_issue_are_independent_test() {
   let assert Ok(runtime) = start(20)
   let assert Ok(rules) = challenge.new("app", "login", key)
