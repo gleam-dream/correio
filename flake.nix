@@ -92,7 +92,7 @@
               ruff
               # Disposable clusters for atomic challenge storage and fault tests.
               postgresql_16
-              (python3.withPackages (pythonPackages: [ pythonPackages.jsonschema ]))
+              python3
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
               chromium
