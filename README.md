@@ -1,6 +1,6 @@
 # Correio
 
-> **Version 0.4.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.3. It also holds the guides from 0.1 to 0.2 and from 0.2 to 0.3.
+> **Version 0.4.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.3.
 >
 > - `message.new` takes the message's `id` and `at` from the caller, and rendering is a pure function of the message.
 > - `delivery.Receipt.message_id` is a `String`: the message's own `Message-ID`, from every transport.
