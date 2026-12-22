@@ -263,6 +263,7 @@ pub fn client_name_must_be_a_domain_or_address_literal_test() {
     "under_score.example",
     "192.0.2.1",
     "010.0.2.1",
+    "300.0.2.1",
     "[010.0.2.1]",
     "[IPv6:fe80::1%lo0]",
     "[192.0.2.256]",
