@@ -14,10 +14,8 @@ import correio/delivery.{type Outcome}
 import correio/message.{type Limits, type Message}
 import correio/mime
 import gleam/bit_array
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 import gleam/string
 
 pub type ConfigError {
@@ -229,46 +227,8 @@ fn submit(
 @external(erlang, "correio_smtp_ffi", "valid_host")
 fn valid_host(value: String) -> Bool
 
-/// RFC 5321 section 4.1.1.1: EHLO names the client by a Domain or a bracketed
-/// address literal (sections 4.1.2 and 4.1.3). A bare dotted IPv4 address is
-/// neither, and a literal carries no zone. Section 4.5.3.1.2 bounds a domain to
-/// 255 octets.
-fn valid_client_name(name: String) -> Bool {
-  case string.starts_with(name, "["), string.ends_with(name, "]") {
-    True, True -> {
-      let literal = name |> string.drop_start(1) |> string.drop_end(1)
-      case string.split_once(literal, ":") {
-        Ok(#(tag, address)) ->
-          string.lowercase(tag) == "ipv6"
-          && !string.contains(address, "%")
-          && ipv6_address(address)
-        Error(Nil) -> ipv4_address(literal)
-      }
-    }
-    _, _ ->
-      bit_array.byte_size(bit_array.from_string(name)) <= 255
-      && valid_domain(name)
-      && !dotted_quad(name)
-  }
-}
-
-/// Four numeric labels, whatever their range.
-fn dotted_quad(domain: String) -> Bool {
-  case string.split(domain, ".") {
-    [_, _, _, _] as labels ->
-      list.all(labels, fn(label) { result.is_ok(int.parse(label)) })
-    _ -> False
-  }
-}
-
-@external(erlang, "correio_smtp_ffi", "valid_domain")
-fn valid_domain(value: String) -> Bool
-
-@external(erlang, "correio_smtp_ffi", "ipv4_address")
-fn ipv4_address(value: String) -> Bool
-
-@external(erlang, "correio_smtp_ffi", "ipv6_address")
-fn ipv6_address(value: String) -> Bool
+@external(erlang, "correio_smtp_ffi", "valid_client_name")
+fn valid_client_name(value: String) -> Bool
 
 @external(erlang, "correio_smtp_ffi", "valid_roots")
 fn valid_roots(value: BitArray) -> Bool
