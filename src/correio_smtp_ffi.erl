@@ -82,17 +82,10 @@ delivery_failure(_, true) -> uncertain;
 delivery_failure(_, false) -> {before_send,connection_unavailable}.
 
 open_failure({error,_,{_,_,Reason}}) -> open_failure(Reason);
-open_failure({error,_,{_,Reason}}) -> open_failure(Reason);
-open_failure({error,_,Reason}) -> open_failure(Reason);
 open_failure({error,Reason}) -> open_failure(Reason);
-open_failure({missing_requirement,tls}) -> transport_security;
-open_failure({_,tls_failed}) -> transport_security;
 open_failure(tls_failed) -> transport_security;
 open_failure(tls) -> transport_security;
 open_failure({tls_alert,_}) -> transport_security;
-open_failure({bad_cert,_}) -> transport_security;
-open_failure({missing_requirement,auth}) -> authentication_failed;
-open_failure({_,auth_failed}) -> authentication_failed;
 open_failure(auth_failed) -> authentication_failed;
 open_failure(auth) -> authentication_failed;
 open_failure(_) -> connection_unavailable.
