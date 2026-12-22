@@ -108,7 +108,7 @@ def compare(upstream: dict, correio: dict) -> None:
         name: normalize_email(value) for name, value in upstream["swoosh"].items()
     }
     actual = {name: normalize_email(value) for name, value in correio["email"].items()}
-    directory = Path(os.environ.get("CORREIO_ORACLE_RESULTS", "results"))
+    directory = Path(os.environ["CORREIO_ORACLE_RESULTS"])
     (directory / "swoosh-normalized.json").write_text(
         json.dumps(expected, ensure_ascii=False, indent=2) + "\n"
     )

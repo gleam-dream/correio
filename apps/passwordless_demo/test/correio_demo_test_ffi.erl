@@ -29,7 +29,7 @@ partial_request(Port) ->
 socket_closed(Socket) -> case gen_tcp:recv(Socket, 0, 6000) of {error, closed} -> true; {ok, _} -> socket_closed(Socket); _ -> false end.
 port_closed(Port) -> case gen_tcp:connect({127,0,0,1}, Port, [binary, {active, false}], 100) of {error, econnrefused} -> true; {ok, Socket} -> gen_tcp:close(Socket), false; _ -> false end.
 browser_run(Origin, Link, Preview) ->
-  Node = case os:getenv("CORREIO_BROWSER_NODE") of false -> os:find_executable("node"); Explicit -> Explicit end,
+  Node = os:find_executable("node"),
   false =:= Node andalso error(node_required),
   Port = open_port({spawn_executable, Node}, [binary, exit_status, use_stdio, {line, 8192}, {args, ["browser-e2e.mjs", binary_to_list(Origin)]}]),
   browser_messages(Port, Link, Preview).

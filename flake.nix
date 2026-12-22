@@ -24,7 +24,7 @@
 
         # One derivation shared by the devShell and the mix-format formatter,
         # so `nix fmt` never formats with a different Elixir/OTP than the
-        # shell actually runs prototypes on.
+        # shell runs.
         elixirPackage = pkgs.beam29Packages.elixir_1_20;
 
         treefmtEval = treefmt-nix.lib.evalModule pkgs {
