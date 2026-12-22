@@ -252,9 +252,6 @@ fn prepare(
   )
   let v = message.view(mail)
   let count = list.length(v.to) + list.length(v.cc) + list.length(v.bcc)
-  // Refuse oversized raw content before JSON/base64 allocation. The exact
-  // encoded request limit is checked again below.
-  let raw_bytes = raw_content_bytes(v)
   case address.email(v.envelope_sender) != address.email(v.from) {
     True ->
       Error(delivery.UnsupportedCapability(delivery.EnvelopeSenderOverride))
@@ -263,7 +260,6 @@ fn prepare(
         count <= 50
         && bit_array.byte_size(bit_array.from_string(v.subject)) <= 2000
         && bit_array.byte_size(bit_array.from_string(mailbox(v.from))) <= 255
-        && raw_bytes <= 10_000_000
       {
         False -> Error(delivery.ProviderLimitExceeded)
         True -> {
@@ -310,52 +306,6 @@ fn prepare(
         }
       }
   }
-}
-
-fn raw_content_bytes(v: message.View) -> Int {
-  let body = case v.body {
-    message.Text(t) | message.Html(t) ->
-      bit_array.byte_size(bit_array.from_string(t))
-    message.Alternative(t, h) ->
-      bit_array.byte_size(bit_array.from_string(t))
-      + bit_array.byte_size(bit_array.from_string(h))
-  }
-  let files =
-    list.fold(v.attachments, 0, fn(n, a) {
-      let a = message.attachment_view(a)
-      n
-      + bit_array.byte_size(a.bytes)
-      + bit_array.byte_size(bit_array.from_string(a.filename))
-      + bit_array.byte_size(bit_array.from_string(a.content_type))
-      + 100
-    })
-  let headers =
-    list.fold([#("Message-ID", v.message_id), ..v.headers], 0, fn(n, h) {
-      n
-      + bit_array.byte_size(bit_array.from_string(h.0))
-      + bit_array.byte_size(bit_array.from_string(h.1))
-      + 10
-    })
-  let addresses =
-    list.flatten([
-      v.to,
-      v.cc,
-      v.bcc,
-      [v.from],
-      case v.reply_to {
-        None -> []
-        Some(a) -> [a]
-      },
-    ])
-  let address_bytes =
-    list.fold(addresses, 0, fn(n, a) {
-      n + bit_array.byte_size(bit_array.from_string(mailbox(a))) + 10
-    })
-  body
-  + files
-  + headers
-  + address_bytes
-  + bit_array.byte_size(bit_array.from_string(v.subject))
 }
 
 fn mailbox(a: address.Address) -> String {

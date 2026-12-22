@@ -280,6 +280,28 @@ pub fn excessive_refused_token_response_is_authentication_failure_test() {
   http_gun.stop(client)
 }
 
+/// The limit applies to the encoded request, so 8 MB of attachment bytes
+/// exceed it once base64 expands them.
+pub fn encoded_request_limit_is_checked_before_network_test() {
+  let client = client()
+  list.each([8_000_000, 10_000_001], fn(bytes) {
+    let assert Ok(file) =
+      message.attachment(
+        "large.bin",
+        "application/octet-stream",
+        <<0:size({ bytes * 8 })>>,
+        message.AttachmentFile,
+      )
+    postmark.send(
+      configured(client, 1),
+      message.attach(mail(), file),
+      postmark.options(),
+    )
+    |> should.equal(delivery.NotSent(delivery.ProviderLimitExceeded))
+  })
+  http_gun.stop(client)
+}
+
 pub fn unsupported_envelope_is_refused_before_network_test() {
   let client = client()
   let assert Ok(bounce) = address.parse("bounces@example.com")
