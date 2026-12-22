@@ -221,12 +221,6 @@ pub fn mail_capture(demo: Demo) -> capture.Capture {
   demo.capture
 }
 
-pub fn captured_messages(
-  demo: Demo,
-) -> Result(List(message.Message), capture.Error) {
-  capture.messages(demo.capture)
-}
-
 /// The number of issue workers still running. Zero means no worker is
 /// running; it does not mean every admitted request was handled, because a
 /// worker that failed to start, a failed issuance, and an uncertain delivery
@@ -262,17 +256,14 @@ pub fn stop(demo: Demo) -> Result(Nil, StopError) {
 fn handle(state: State, request: Request) -> #(State, Response) {
   let path =
     string.split(request.target, "?") |> list.first |> result.unwrap("")
+  let inspects_mail =
+    path == "/dev/mailbox" || string.starts_with(path, "/dev/mailbox/")
   case state.mailbox {
-    Some(mailbox) if path == "/dev/mailbox" -> #(
+    Some(mailbox) if inspects_mail -> #(
       state,
       mailbox_response(mailbox, request, path),
     )
-    Some(mailbox) ->
-      case string.starts_with(path, "/dev/mailbox/") {
-        True -> #(state, mailbox_response(mailbox, request, path))
-        False -> handle_application(state, request)
-      }
-    None -> handle_application(state, request)
+    _ -> handle_application(state, request, path)
   }
 }
 
@@ -291,11 +282,13 @@ fn mailbox_response(
   Response(response.status, response.headers, response.body)
 }
 
-fn handle_application(state: State, request: Request) -> #(State, Response) {
+fn handle_application(
+  state: State,
+  request: Request,
+  path: String,
+) -> #(State, Response) {
   let now = milliseconds()
   let state = prune(state, now)
-  let path =
-    string.split(request.target, "?") |> list.first |> result.unwrap("")
   case request.method, path {
     "GET", "/" -> #(
       state,
@@ -308,7 +301,7 @@ fn handle_application(state: State, request: Request) -> #(State, Response) {
     "GET", "/login" -> landing(state, request)
     "GET", "/confirm" -> confirm_page(state, request)
     "GET", "/code" -> code_page(state, request)
-    "POST", "/confirm" -> confirm(state, request, now)
+    "POST", "/confirm" -> confirm(state, request)
     "GET", "/session" -> session(state, request, now)
     _, _ -> #(state, response(404, "Not found"))
   }
@@ -580,17 +573,12 @@ fn code_page(state: State, request: Request) -> #(State, Response) {
         )
       let state =
         State(..state, pending: dict.insert(state.pending, browser, pending))
-      let #(state, page) =
-        confirm_page(
-          state,
-          Request("GET", "/confirm", [#("cookie", "browser=" <> browser)], ""),
-        )
       #(
         state,
         Response(
-          ..page,
-          headers: [#("set-cookie", cookie("browser", browser)), ..page.headers],
-          body: "<form method=post action=/confirm><input type=hidden name=csrf value="
+          200,
+          [#("set-cookie", cookie("browser", browser)), ..security_headers()],
+          "<form method=post action=/confirm><input type=hidden name=csrf value="
             <> pending.csrf
             <> "><input name=answer><button>Sign in with code</button></form>",
         ),
@@ -600,7 +588,7 @@ fn code_page(state: State, request: Request) -> #(State, Response) {
   }
 }
 
-fn confirm(state: State, request: Request, now: Int) -> #(State, Response) {
+fn confirm(state: State, request: Request) -> #(State, Response) {
   let browser = cookie_value(request, "browser")
   let fields = parameters(request.body)
   case dict.get(state.pending, browser) {
@@ -615,14 +603,12 @@ fn confirm(state: State, request: Request, now: Int) -> #(State, Response) {
         False -> #(state, response(403, "Request refused"))
         True ->
           case pending.verification {
-            Confirmed(evidence) ->
-              publish(state, pending, evidence, request, now)
+            Confirmed(evidence) -> publish(state, pending, evidence, request)
             VerificationUnknown(recovery) ->
               verification_result(
                 state,
                 pending,
                 request,
-                now,
                 auth.recover_verify(recovery),
               )
             AwaitingAnswer(link_answer) -> {
@@ -634,7 +620,6 @@ fn confirm(state: State, request: Request, now: Int) -> #(State, Response) {
                 state,
                 pending,
                 request,
-                now,
                 auth.verify(
                   state.service,
                   pending.id,
@@ -653,11 +638,10 @@ fn verification_result(
   state: State,
   pending: Pending,
   request: Request,
-  now: Int,
   outcome: Result(challenge.Verified(AccountId), auth.VerifyError(AccountId)),
 ) -> #(State, Response) {
   case outcome {
-    Ok(evidence) -> publish(state, pending, evidence, request, now)
+    Ok(evidence) -> publish(state, pending, evidence, request)
     Error(auth.Refused(_)) -> {
       let pending = Pending(..pending, verification: AwaitingAnswer(None))
       #(
@@ -691,7 +675,6 @@ fn publish(
   pending: Pending,
   evidence: challenge.Verified(AccountId),
   request: Request,
-  _now: Int,
 ) -> #(State, Response) {
   let pending = Pending(..pending, verification: Confirmed(evidence))
   let state =

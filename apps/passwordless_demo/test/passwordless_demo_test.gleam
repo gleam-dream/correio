@@ -156,7 +156,7 @@ fn await_mails_until(
   count: Int,
   deadline: Int,
 ) -> List(message.Message) {
-  let assert Ok(messages) = demo.captured_messages(app)
+  let assert Ok(messages) = capture.messages(demo.mail_capture(app))
   case list.length(messages) >= count || now_ms() > deadline {
     True -> messages
     False -> {
@@ -181,7 +181,7 @@ fn csrf(page: demo.Response) -> String {
 }
 
 fn link(app: demo.Demo) -> #(String, String) {
-  let assert Ok(before) = demo.captured_messages(app)
+  let assert Ok(before) = capture.messages(demo.mail_capture(app))
   let issued = post(app, "/issue", "", "email=alice@example.com")
   await_mails(app, list.length(before) + 1)
   issued.status |> should.equal(202)
@@ -270,7 +270,7 @@ pub fn http_unknown_account_and_admission_are_neutral_test() {
   list.length(await_mails(app, 3)) |> should.equal(3)
   // Admission refused the rest before any work started.
   await_issue_workers(app)
-  let assert Ok(mails) = demo.captured_messages(app)
+  let assert Ok(mails) = capture.messages(demo.mail_capture(app))
   list.length(mails) |> should.equal(3)
   stop(fixture)
 }
@@ -320,7 +320,7 @@ pub fn http_unparsable_destination_leaves_no_pending_flow_test() {
   issued.status |> should.equal(202)
   await_issue_workers(app)
   get(app, "/confirm", set_cookie(issued)).status |> should.equal(403)
-  let assert Ok([]) = demo.captured_messages(app)
+  let assert Ok([]) = capture.messages(demo.mail_capture(app))
   stop(fixture)
 }
 
@@ -339,7 +339,7 @@ pub fn http_uncertain_delivery_keeps_the_pending_flow_test() {
   let #(browser, target) = link(app)
   get(app, target, browser).status |> should.equal(303)
   await_issue_workers(app)
-  let assert Ok([_]) = demo.captured_messages(app)
+  let assert Ok([_]) = capture.messages(demo.mail_capture(app))
   stop(fixture)
 
   let attempted = process.new_subject()
