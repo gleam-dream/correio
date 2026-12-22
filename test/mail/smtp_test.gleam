@@ -246,6 +246,7 @@ pub fn client_name_must_be_a_domain_or_address_literal_test() {
     "mail.example.com", "localhost", "a-b.example", "x1", "[192.0.2.1]",
     "[0.0.0.0]", "[IPv6:2001:db8::1]", "[IPv6:::1]",
     "[IPv6:2001:db8:0:0:0:0:0:1]", "[IPv6:::ffff:192.0.2.1]",
+    "[IPv6:1:2:3:4:5:6:7::]",
     // RFC 5234 section 2.3: the ABNF string "IPv6:" is case-insensitive.
     "[ipv6:::1]", "[IpV6:2001:DB8::1]",
   ]
@@ -261,6 +262,9 @@ pub fn client_name_must_be_a_domain_or_address_literal_test() {
     "bad-.example",
     "under_score.example",
     "192.0.2.1",
+    "010.0.2.1",
+    "[010.0.2.1]",
+    "[IPv6:fe80::1%lo0]",
     "[192.0.2.256]",
     "[192.0.2]",
     "[ 192.0.2.1]",
