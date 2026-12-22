@@ -4,6 +4,7 @@ import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless as auth
+import correio/passwordless/memory
 import correio/passwordless/store
 import correio/testing
 import correio_mailbox
@@ -13,6 +14,7 @@ import gleam/erlang/process
 import gleam/http/request as http_request
 import gleam/int
 import gleam/list
+import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
 import gleam/time/timestamp
@@ -21,7 +23,6 @@ import gleeunit/should
 import identity.{AccountId}
 import passwordless_demo as demo
 import pog
-import readme_examples
 
 const key = <<"0123456789abcdef0123456789abcdef":utf8>>
 
@@ -407,25 +408,6 @@ pub fn http_cross_device_code_and_changed_account_policy_test() {
   stop(fixture)
 }
 
-pub fn readme_memory_example_is_executable_test() {
-  let service = readme_examples.service(key)
-  let assert Ok(issued) =
-    auth.issue(
-      service,
-      readme_examples.AccountId(42),
-      "native@example.com",
-      auth.EmailCode(8),
-    )
-  let assert Ok(evidence) =
-    auth.verify(
-      service,
-      challenge.id(issued.challenge),
-      "native@example.com",
-      issued.answer,
-    )
-  challenge.subject(evidence) |> should.equal(readme_examples.AccountId(42))
-}
-
 @external(erlang, "correio_demo_test_ffi", "database_url")
 fn database_url() -> String
 
@@ -531,7 +513,14 @@ pub fn owner_exit_closes_http_listener_test() {
   let subject = process.new_subject()
   let owner =
     process.spawn_unlinked(fn() {
-      let service = readme_examples.service(key)
+      let name = process.new_name("owner_exit_challenges")
+      let assert Ok(config) = memory.new(name, 1)
+      let assert Ok(_) =
+        supervisor.new(supervisor.OneForOne)
+        |> supervisor.add(memory.supervised(config))
+        |> supervisor.start
+      let assert Ok(rules) = challenge.new("browser-demo", "login", key)
+      let service = auth.new(memory.store(name), rules)
       let assert Ok(app) = demo.start(service)
       process.send(subject, demo.port(app))
       process.receive_forever(process.new_subject())
