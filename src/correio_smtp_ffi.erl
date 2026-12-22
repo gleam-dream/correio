@@ -1,28 +1,13 @@
 -module(correio_smtp_ffi).
--export([submit/10, valid_host/1, valid_client_name/1, valid_roots/1]).
+-export([submit/10, valid_host/1, valid_roots/1]).
 
 valid_host(Host) -> byte_size(Host) > 0 andalso byte_size(Host) =< 253 andalso
     case inet:parse_address(binary_to_list(Host)) of
         {ok,_} -> true;
-        _ -> valid_domain(Host)
+        _ -> lists:all(fun(Label) -> byte_size(Label) =< 63 andalso
+            re:run(Label, <<"\\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\z">>, [{capture,none}]) =:= match
+        end,binary:split(Host,<<".">>,[global]))
     end.
-valid_domain(Name) ->
-    lists:all(fun(Label) -> byte_size(Label) =< 63 andalso
-        matches(Label, <<"\\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\z">>)
-    end,binary:split(Name,<<".">>,[global])).
-matches(Value, Pattern) -> re:run(Value, Pattern, [{capture,none}]) =:= match.
-
-%% RFC 5321 section 4.1.1.1: EHLO names the client by a Domain or a bracketed
-%% address literal (sections 4.1.2 and 4.1.3). A bare dotted IPv4 address is
-%% neither. Section 4.5.3.1.2 bounds a domain to 255 octets.
-valid_client_name(<<"[",Rest/binary>>) ->
-    case re:run(Rest, <<"\\A(ipv6:)?([^\\]%]+)\\]\\z">>, [caseless,{capture,all_but_first,list}]) of
-        {match,["",Address]} -> element(1,inet:parse_ipv4strict_address(Address)) =:= ok;
-        {match,[_,Address]} -> element(1,inet:parse_ipv6strict_address(Address)) =:= ok;
-        nomatch -> false
-    end;
-valid_client_name(Name) -> byte_size(Name) =< 255 andalso valid_domain(Name) andalso
-    not matches(Name, <<"\\A[0-9]{1,3}(?:\\.[0-9]{1,3}){3}\\z">>).
 valid_roots(Pem) ->
     try byte_size(Pem) =< 1048576 andalso roots(Pem) =/= [] catch _:_ -> false end.
 roots(Pem) ->
