@@ -62,7 +62,7 @@ nix develop -c scripts/oracles
 
 - The command creates a disposable PostgreSQL cluster, verifies the pins, runs the comparison's own unit tests, executes the upstream implementations, executes Correio, and compares the normalized results.
 - `CORREIO_ORACLE_RESULTS` selects the output directory. The default is `oracles/results`, which is git-ignored.
-- The output directory receives `receipt.json`, the upstream and Correio raw results, and their normalized forms. Files named `ecarta*.json` are the Correio side under its earlier package name. Raw authentication answers are never serialized.
+- The output directory receives `receipt.json`, the upstream and Correio raw results, and their normalized forms. Raw authentication answers are never serialized.
 - The run needs network access only to fetch the pinned Git revisions, the pinned Phoenix template files, and Hex packages.
 
 ## Retained receipt

@@ -125,8 +125,7 @@ reviews:
         Published library surface (gleam-lib). Exported constructors, fields,
         variants, module paths and behavior of `correio` and of the
         `correio_postgres`, `correio_postmark` and `correio_mailbox` adapters
-        are the compatibility surface; `internal_modules` in gleam.toml marks
-        instability, not access control.
+        are the compatibility surface.
         - Flag a removed or changed export, variant, field or behavior in a
           public module that the pull request does not call breaking, and a
           change with no matching update to the usage example that shows it

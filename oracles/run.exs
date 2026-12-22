@@ -29,7 +29,6 @@ result = %{
   ash: Oracle.Ash.run()
 }
 
-directory = System.get_env("CORREIO_ORACLE_RESULTS", Path.expand("results"))
-File.mkdir_p!(directory)
+directory = System.fetch_env!("CORREIO_ORACLE_RESULTS")
 File.write!(Path.join(directory, "upstream.json"), Jason.encode!(result, pretty: true))
 IO.puts("Executed Swoosh MIME, Phoenix generated context, and Ash PostgreSQL oracle cases.")

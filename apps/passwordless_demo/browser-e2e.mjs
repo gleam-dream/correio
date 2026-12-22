@@ -122,7 +122,6 @@ try {
     false,
   );
   assert.equal(await evaluate("window.mailboxPwned === undefined"), true);
-  await page.screenshot({ path: "/tmp/correio-mailbox.png", fullPage: true });
 
   webmail = http.createServer((_request, response) => {
     response.setHeader("Content-Type", "text/html");

@@ -57,18 +57,13 @@ fn configured(
     },
     verify: fn(command) {
       transaction(db, timeout, fn(connection) {
-        use found <- result.try(find_locked(
-          connection,
-          codec,
-          timeout,
-          command.id,
-        ))
+        use found <- result.try(find_locked(connection, codec, command.id))
         case found {
           None -> Ok(Error(store.Missing))
           Some(row) -> {
             use time <- result.try(now(connection, timeout))
             let #(next, reply) = store.verify_row(row, command, time)
-            use _ <- result.try(save_transition(connection, timeout, row, next))
+            use _ <- result.try(save_transition(connection, row, next))
             Ok(reply)
           }
         }
@@ -76,18 +71,13 @@ fn configured(
     },
     revoke: fn(command) {
       transaction(db, timeout, fn(connection) {
-        use found <- result.try(find_locked(
-          connection,
-          codec,
-          timeout,
-          command.id,
-        ))
+        use found <- result.try(find_locked(connection, codec, command.id))
         case found {
           None -> Ok(Error(store.Missing))
           Some(row) -> {
             use time <- result.try(now(connection, timeout))
             let #(next, reply) = store.revoke_row(row, command, time)
-            use _ <- result.try(save_transition(connection, timeout, row, next))
+            use _ <- result.try(save_transition(connection, row, next))
             Ok(reply)
           }
         }
@@ -98,12 +88,10 @@ fn configured(
         case limit > 0 && limit <= 1000 {
           False -> Error(store.Capacity)
           True ->
-            pog.query(
-              "with expired as (select id from ecarta_challenges
-          where retain_until_ms <= floor(extract(epoch from clock_timestamp()) * 1000)::bigint
+            pog.query("with expired as (select id from ecarta_challenges
+          where retain_until_ms <= " <> clock_ms <> "
           order by retain_until_ms limit $1 for update skip locked)
-          delete from ecarta_challenges c using expired e where c.id = e.id",
-            )
+          delete from ecarta_challenges c using expired e where c.id = e.id")
             |> pog.parameter(pog.int(limit))
             |> pog.timeout(timeout)
             |> pog.execute(db)
@@ -158,15 +146,16 @@ fn migrate_schema(db: pog.Connection) -> Result(Nil, store.Fault) {
 /// challenge has expired, and a consumed row stays until its retention ends.
 const incarnation = "postgresql"
 
+/// The server clock in Unix milliseconds.
+const clock_ms = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint"
+
 fn now(db: pog.Connection, timeout: Int) -> Result(Int, store.Fault) {
   use rows <- result.try(
-    pog.query(
-      "select floor(extract(epoch from clock_timestamp()) * 1000)::bigint",
-    )
+    pog.query("select " <> clock_ms)
     |> pog.timeout(timeout)
     |> pog.returning(decode.at([0], decode.int))
     |> pog.execute(db)
-    |> result.map_error(uncommitted_fault),
+    |> result.map_error(refused),
   )
   case rows.rows {
     [time] -> Ok(time)
@@ -181,13 +170,11 @@ fn issue(
   command: store.Issue(a),
 ) -> Result(store.Row(a), store.Fault) {
   use _ <- result.try(
-    pog.query(
-      "insert into ecarta_challenges
+    pog.query("insert into ecarta_challenges
     (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
     select $1,$2,$3,$4,$5,$6,$7,$8,$9,'active'
-    where floor(extract(epoch from clock_timestamp()) * 1000)::bigint < $7
-    on conflict (id) do nothing",
-    )
+    where " <> clock_ms <> " < $7
+    on conflict (id) do nothing")
     |> pog.parameter(pog.text(command.id))
     |> pog.parameter(pog.text(codec.encode(command.subject)))
     |> pog.parameter(pog.text(command.scope))
@@ -197,11 +184,10 @@ fn issue(
     |> pog.parameter(pog.int(command.expires_at))
     |> pog.parameter(pog.int(command.retain_until))
     |> pog.parameter(pog.int(command.attempts))
-    |> pog.timeout(timeout)
     |> pog.execute(db)
-    |> result.map_error(uncommitted_fault),
+    |> result.map_error(refused),
   )
-  use found <- result.try(find_locked(db, codec, timeout, command.id))
+  use found <- result.try(find_locked(db, codec, command.id))
   use time <- result.try(now(db, timeout))
   case found {
     None -> Error(store.IssueExpired)
@@ -217,7 +203,6 @@ fn issue(
 fn find_locked(
   db: pog.Connection,
   codec: Codec(a),
-  timeout: Int,
   id: String,
 ) -> Result(option.Option(store.Row(a)), store.Fault) {
   use rows <- result.try(
@@ -226,10 +211,9 @@ fn find_locked(
     from ecarta_challenges where id=$1 for update",
     )
     |> pog.parameter(pog.text(id))
-    |> pog.timeout(timeout)
     |> pog.returning(row_decoder(codec))
     |> pog.execute(db)
-    |> result.map_error(uncommitted_fault),
+    |> result.map_error(refused),
   )
   case rows.rows {
     [] -> Ok(None)
@@ -289,7 +273,6 @@ fn row_decoder(codec: Codec(a)) -> decode.Decoder(Result(store.Row(a), Nil)) {
 
 fn save_transition(
   db: pog.Connection,
-  timeout: Int,
   previous: store.Row(a),
   row: store.Row(a),
 ) -> Result(Nil, store.Fault) {
@@ -311,15 +294,15 @@ fn save_transition(
       |> pog.parameter(pog.nullable(pog.text, command))
       |> pog.parameter(pog.nullable(pog.int, time))
       |> pog.parameter(pog.array(pog.text, row.failed_commands))
-      |> pog.timeout(timeout)
       |> pog.execute(db)
       |> result.map(fn(_) { Nil })
-      |> result.map_error(uncommitted_fault)
+      |> result.map_error(refused)
     }
   }
 }
 
-/// Statements inside the callback report `uncommitted_fault`. Pog returns
+/// A lost reply inside the callback is `Unavailable`: the acknowledged rollback
+/// or commit, not the statement, decides what is stored. Pog returns
 /// `TransactionRolledBack` only after the server acknowledged the rollback,
 /// so such a fault is definite. `TransactionQueryError` carries a failed
 /// checkout, begin, commit, or rollback; only a failed checkout proves that
@@ -340,9 +323,8 @@ fn transaction(
         use _ <- result.try(
           pog.query("select set_config('statement_timeout', $1, true)")
           |> pog.parameter(pog.text(int.to_string(timeout)))
-          |> pog.timeout(timeout)
           |> pog.execute(connection)
-          |> result.map_error(uncommitted_fault),
+          |> result.map_error(refused),
         )
         function(connection)
       })
@@ -354,13 +336,6 @@ fn transaction(
       Error(pog.TransactionQueryError(_)) -> Error(store.Unknown)
     }
   })
-}
-
-/// Fault of a statement that commits nothing by itself: a read, or a write
-/// inside a transaction. A lost reply is `Unavailable` here because the
-/// acknowledged rollback or commit, not this statement, decides what is stored.
-fn uncommitted_fault(error: pog.QueryError) -> store.Fault {
-  refused(error)
 }
 
 /// Fault of a statement that commits by itself. A lost reply leaves its

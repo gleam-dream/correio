@@ -16,10 +16,7 @@ cleanup() {
   if [[ "$started" == 1 ]]; then
     pg_ctl -D "$cluster" -m immediate stop >/dev/null 2>&1 || true
   fi
-  if [[ -n "${CORREIO_PG_LOG_DIR:-}" && -f "$root/postgres.log" ]]; then
-    mkdir -p "$CORREIO_PG_LOG_DIR"
-    cp "$root/postgres.log" "$CORREIO_PG_LOG_DIR/postgres-$(basename "$root").log"
-  elif [[ "$result" != 0 && -f "$root/postgres.log" ]]; then
+  if [[ "$result" != 0 && -f "$root/postgres.log" ]]; then
     cat "$root/postgres.log" >&2
   fi
   rm -rf "$root"
