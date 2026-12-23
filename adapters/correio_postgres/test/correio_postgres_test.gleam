@@ -407,9 +407,11 @@ pub fn committed_verification_recovers_after_wire_acknowledgement_loss_test() {
     auth.verify(svc, challenge.id(issued.challenge), email, issued.answer)
   proxy_confirmed(proxy) |> should.be_true
   // The peer stays alive and permits the pool's replacement connection.
-  let evidence = recover_after_reconnect(recovery, 100)
+  let evidence =
+    recover_after_reconnect(fn() { auth.recover_verify(recovery) }, 100)
   challenge.subject(evidence) |> should.equal(Account(7))
-  let again = recover_after_reconnect(recovery, 100)
+  let again =
+    recover_after_reconnect(fn() { auth.recover_verify(recovery) }, 100)
   challenge.authenticated_at(again)
   |> should.equal(challenge.authenticated_at(evidence))
   let independent = connect()
@@ -425,17 +427,47 @@ pub fn committed_verification_recovers_after_wire_acknowledgement_loss_test() {
   proxy_stop(proxy)
 }
 
+pub fn committed_issue_recovers_after_wire_acknowledgement_loss_test() {
+  let proxy = proxy_start()
+  let db = connect_to(proxy_url(proxy))
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let svc = service(db)
+  // The first transaction prepares the commit statement. Without it the peer
+  // would withhold the reply to its preparation, and nothing would commit.
+  let assert Ok(_) = auth.issue(svc, Account(7), email, auth.MagicLink)
+  proxy_arm(proxy)
+  let assert Error(auth.IssueUnknown(recovery)) =
+    auth.issue(svc, Account(7), email, auth.MagicLink)
+  proxy_confirmed(proxy) |> should.be_true
+  let issued =
+    recover_after_reconnect(fn() { auth.recover_issue(recovery) }, 100)
+  // The recovered answer is the one the lost commit stored.
+  let independent = connect()
+  let assert Ok(evidence) =
+    auth.verify(
+      service(independent),
+      challenge.id(issued.challenge),
+      email,
+      issued.answer,
+    )
+  challenge.subject(evidence) |> should.equal(Account(7))
+  stop_pool(independent.pid)
+  stop_pool(db.pid)
+  proxy_stop(proxy)
+}
+
+/// Repeats a recovery until the pool has replaced its lost connection.
 fn recover_after_reconnect(
-  recovery: auth.VerifyRecovery(Account),
+  recover: fn() -> Result(value, error),
   attempts: Int,
-) -> challenge.Verified(Account) {
-  case auth.recover_verify(recovery), attempts {
-    Ok(evidence), _ -> evidence
+) -> value {
+  case recover(), attempts {
+    Ok(value), _ -> value
     Error(_), n if n > 0 -> {
       process.sleep(20)
-      recover_after_reconnect(recovery, n - 1)
+      recover_after_reconnect(recover, n - 1)
     }
-    Error(error), _ -> panic as auth.describe_verify_error(error)
+    Error(_), _ -> panic as "the recovery never succeeded"
   }
 }
 
