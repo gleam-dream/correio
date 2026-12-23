@@ -1,5 +1,6 @@
 -module(correio_postmark_peer).
--export([start/1,report/1,now_ms/0,pause/1]).
+-export([start/1,report/1,now_ms/0,pause/1,erlang_format/1]).
+erlang_format(Value) -> unicode:characters_to_binary(io_lib:format("~0p",[Value])).
 now_ms() -> erlang:monotonic_time(millisecond).
 pause(Milliseconds) -> receive after Milliseconds -> nil end.
 start(Mode) ->

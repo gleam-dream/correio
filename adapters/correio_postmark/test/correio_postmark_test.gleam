@@ -98,6 +98,34 @@ pub fn credentials_cannot_inject_headers_test() {
   http_gun.stop(client)
 }
 
+/// An application may log any of these values, or crash while it holds one.
+pub fn no_printed_value_shows_the_server_token_test() {
+  let #(port, peer) = peer(Reply(401, "{}"))
+  let client = client()
+  let config = configured(client, port)
+  let outcome = postmark.send(config, mail(), postmark.options())
+  outcome |> should.equal(delivery.NotSent(delivery.AuthenticationFailed))
+  let #(head, _) = report(peer)
+  string.contains(head, "PRIVATE_TEST_TOKEN") |> should.be_true
+  shows_token(config) |> should.be_false
+  shows_token(postmark.deadline(config, 1000)) |> should.be_false
+  shows_token(postmark.sender(config, postmark.options())) |> should.be_false
+  shows_token(client) |> should.be_false
+  shows_token(outcome) |> should.be_false
+  // The search finds a token that is there.
+  shows_token(#("PRIVATE_TEST_TOKEN")) |> should.be_true
+  http_gun.stop(client)
+}
+
+fn shows_token(value: a) -> Bool {
+  string.contains(string.inspect(value), "PRIVATE_TEST_TOKEN")
+  || string.contains(erlang_format(value), "PRIVATE_TEST_TOKEN")
+}
+
+/// The value as crash reports and Erlang's logger print it.
+@external(erlang, "correio_postmark_peer", "erlang_format")
+fn erlang_format(value: a) -> String
+
 pub fn native_postmark_request_preserves_capabilities_test() {
   let #(port, peer) =
     peer(Reply(200, "{\"ErrorCode\":0,\"MessageID\":\"provider-local-id\"}"))
