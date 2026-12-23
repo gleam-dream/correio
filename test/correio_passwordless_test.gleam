@@ -443,7 +443,20 @@ pub fn store_failure_leaves_its_callers_running_test() {
       memory.with_clock(config, fn() { panic })
     })
   // The command fails inside the store, and this process keeps running.
-  runtime.store.now() |> should.equal(Error(store.Unknown))
+  runtime.store.now() |> should.equal(Error(store.Unavailable))
+  stop(runtime)
+}
+
+/// Issuing reads the clock before it writes, so a failed read leaves nothing
+/// uncertain.
+pub fn failed_clock_read_is_a_definite_issue_failure_test() {
+  let assert Ok(runtime) =
+    start_configured(10, fn(config) {
+      memory.with_clock(config, fn() { panic })
+    })
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  auth.issue(auth.new(runtime.store, rules), Account(1), email, auth.MagicLink)
+  |> should.equal(Error(auth.IssueFailed(store.Unavailable)))
   stop(runtime)
 }
 
