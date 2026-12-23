@@ -247,6 +247,8 @@ pub fn invalid_configuration_is_refused_test() {
   |> should.equal(Error(challenge.InvalidBinding))
   challenge.new("my-app", "login", <<1, 2, 3>>)
   |> should.equal(Error(challenge.WeakKey))
+  challenge.new("my-app", "login", <<key:bits, 1:1>>)
+  |> should.equal(Error(challenge.WeakKey))
   let assert Ok(config) = challenge.new("my-app", "login", key)
   challenge.with_policy(config, 0, 2, 100)
   |> should.equal(Error(challenge.InvalidPolicy))
@@ -468,6 +470,16 @@ pub fn the_stored_form_carries_the_keyed_verifier_not_the_answer_test() {
   stored.failed_commands |> should.equal([])
   string.length(stored.verifier) |> should.equal(64)
   string.contains(stored.verifier, answer) |> should.be_false
+}
+
+/// The verifier of these inputs, computed outside Correio: HMAC-SHA256 over the
+/// length-prefixed fields. A different value here would refuse every answer to
+/// a challenge that is already stored.
+pub fn the_verifier_format_is_stable_test() {
+  challenge.to_stored(issued()).verifier
+  |> should.equal(
+    "F8F869450BB1BEAD04EE20D939E75DDD51485101FC845586DAABBD99B84C201E",
+  )
 }
 
 pub fn a_stored_form_under_another_binding_is_refused_test() {

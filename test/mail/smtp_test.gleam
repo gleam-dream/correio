@@ -27,7 +27,7 @@ type Mode {
 fn peer(mode: Mode) -> #(Int, Peer)
 
 @external(erlang, "correio_mail_test_ffi", "report")
-fn report(peer: Peer) -> #(List(String), BitArray)
+fn report(peer: Peer) -> #(List(String), BitArray, Bool)
 
 @external(erlang, "correio_mail_test_ffi", "certificate")
 fn certificate() -> BitArray
@@ -36,15 +36,7 @@ fn mail() -> message.Message {
   let assert Ok(from) = address.parse("sender@example.com")
   let assert Ok(to) = address.parse("to@example.com")
   let assert Ok(bcc) = address.parse("private@example.com")
-  let assert Ok(mail) =
-    message.new(
-      from,
-      to,
-      "Hello",
-      message.Text("hello\nworld"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
+  let mail = fixture.between(from, to, "Hello", message.Text("hello\nworld"))
   message.add_bcc(mail, bcc)
 }
 
@@ -53,23 +45,14 @@ pub fn smtp_acceptance_includes_private_envelope_recipient_test() {
   let assert Ok(config) = smtp.local_test("127.0.0.1", port, "localhost")
   let assert delivery.Accepted(receipt) = smtp.send(config, mail())
   list.length(receipt.recipients) |> should.equal(2)
-  let #(commands, raw) = report(peer)
+  let #(commands, raw, _) = report(peer)
   list.any(commands, string.contains(_, "RCPT TO:<private@example.com>"))
   |> should.be_true
   let assert Ok(raw) = bit_array.to_string(raw)
   string.contains(raw, "private@example.com") |> should.be_false
-}
-
-/// The receipt carries the Message-ID the peer received, so a later bounce or
-/// reply can be matched to this send.
-pub fn smtp_receipt_returns_the_transmitted_message_id_test() {
-  let #(port, peer) = peer(Accepting)
-  let assert Ok(config) = smtp.local_test("127.0.0.1", port, "localhost")
-  let assert delivery.Accepted(receipt) = smtp.send(config, mail())
+  // A later bounce or reply can be matched to this send.
   let id = receipt.message_id
   id |> should.equal(message.message_id(mail()))
-  let #(_, raw) = report(peer)
-  let assert Ok(raw) = bit_array.to_string(raw)
   string.contains(raw, "\r\nMessage-ID: " <> id <> "\r\n") |> should.be_true
 }
 
@@ -78,7 +61,7 @@ pub fn partial_recipient_refusal_aborts_before_data_test() {
   let assert Ok(config) = smtp.local_test("127.0.0.1", port, "localhost")
   smtp.send(config, mail())
   |> should.equal(delivery.Rejected(delivery.Permanent))
-  let #(commands, raw) = report(peer)
+  let #(commands, raw, _) = report(peer)
   list.contains(commands, "DATA\r\n") |> should.be_false
   raw |> should.equal(<<>>)
 }
@@ -87,7 +70,7 @@ pub fn lost_data_acknowledgement_is_unknown_without_retry_test() {
   let #(port, peer) = peer(DisconnectAfterData)
   let assert Ok(config) = smtp.local_test("127.0.0.1", port, "localhost")
   smtp.send(config, mail()) |> should.equal(delivery.OutcomeUnknown)
-  let #(commands, _) = report(peer)
+  let #(commands, _, _) = report(peer)
   commands
   |> list.filter(fn(x) { x == "DATA\r\n" })
   |> list.length
@@ -106,18 +89,9 @@ pub fn mandatory_starttls_never_sends_without_tls_test() {
   let #(port, peer) = peer(NoStarttls)
   let assert Ok(config) = smtp.starttls("127.0.0.1", port, "localhost")
   let assert delivery.NotSent(_) = smtp.send(config, mail())
-  let #(commands, _) = report(peer)
+  let #(commands, _, _) = report(peer)
   list.any(commands, string.starts_with(_, "MAIL")) |> should.be_false
   list.any(commands, string.starts_with(_, "AUTH")) |> should.be_false
-}
-
-pub fn deadline_after_data_remains_unknown_test() {
-  let #(port, peer) = peer(HangData)
-  let assert Ok(config) =
-    smtp.local_test("127.0.0.1", port, "localhost")
-    |> result.try(smtp.deadline(_, 100))
-  smtp.send(config, mail()) |> should.equal(delivery.OutcomeUnknown)
-  let _ = report(peer)
 }
 
 pub fn deadline_before_banner_is_no_send_test() {
@@ -143,7 +117,7 @@ pub fn untrusted_certificate_never_transmits_test() {
   let #(port, peer) = peer(ImplicitTls)
   let assert Ok(config) = smtp.implicit_tls("localhost", port, "localhost")
   let assert delivery.NotSent(_) = smtp.send(config, mail())
-  let #(commands, raw) = report(peer)
+  let #(commands, raw, _) = report(peer)
   commands |> should.equal([])
   raw |> should.equal(<<>>)
 }
@@ -154,7 +128,7 @@ pub fn explicit_ca_allows_verified_starttls_test() {
     smtp.starttls("localhost", port, "localhost")
     |> result.try(smtp.trust_roots(_, certificate()))
   let assert delivery.Accepted(_) = smtp.send(config, mail())
-  let #(commands, _) = report(peer)
+  let #(commands, _, _) = report(peer)
   list.contains(commands, "STARTTLS\r\n") |> should.be_true
 }
 
@@ -165,22 +139,20 @@ pub fn hostname_mismatch_never_sends_credentials_or_content_test() {
     |> result.try(smtp.trust_roots(_, certificate()))
     |> result.try(smtp.credentials(_, "private-user", "private-password"))
   let assert delivery.NotSent(_) = smtp.send(config, mail())
-  let #(commands, raw) = report(peer)
+  let #(commands, raw, _) = report(peer)
   list.any(commands, string.starts_with(_, "AUTH")) |> should.be_false
   list.any(commands, string.starts_with(_, "MAIL")) |> should.be_false
   raw |> should.equal(<<>>)
 }
 
-@external(erlang, "correio_mail_test_ffi", "report_closed")
-fn report_closed(peer: Peer) -> Bool
-
-pub fn timed_out_exchange_closes_its_socket_test() {
+pub fn deadline_after_data_is_unknown_and_closes_the_socket_test() {
   let #(port, peer) = peer(HangData)
   let assert Ok(config) =
     smtp.local_test("127.0.0.1", port, "localhost")
     |> result.try(smtp.deadline(_, 100))
   smtp.send(config, mail()) |> should.equal(delivery.OutcomeUnknown)
-  report_closed(peer) |> should.be_true
+  let #(_, _, closed) = report(peer)
+  closed |> should.be_true
 }
 
 pub fn configured_authentication_cannot_silently_downgrade_test() {
@@ -191,7 +163,7 @@ pub fn configured_authentication_cannot_silently_downgrade_test() {
     |> result.try(smtp.credentials(_, "private-user", "private-password"))
   smtp.send(config, mail())
   |> should.equal(delivery.NotSent(delivery.AuthenticationFailed))
-  let #(commands, raw) = report(peer)
+  let #(commands, raw, _) = report(peer)
   list.any(commands, string.starts_with(_, "MAIL")) |> should.be_false
   raw |> should.equal(<<>>)
 }
@@ -224,20 +196,12 @@ pub fn terminal_line_feed_in_smtp_host_is_refused_test() {
 
 /// RFC 5321 section 4.1.1.1: EHLO names the client, never a guessed default.
 pub fn ehlo_sends_the_configured_client_name_test() {
+  use name <- list.each(["client.example.com", "[192.0.2.1]"])
   let #(port, peer) = peer(Accepting)
-  let assert Ok(config) =
-    smtp.local_test("127.0.0.1", port, "client.example.com")
+  let assert Ok(config) = smtp.local_test("127.0.0.1", port, name)
   let assert delivery.Accepted(_) = smtp.send(config, mail())
-  let #(commands, _) = report(peer)
-  list.contains(commands, "EHLO client.example.com\r\n") |> should.be_true
-}
-
-pub fn ehlo_accepts_an_address_literal_test() {
-  let #(port, peer) = peer(Accepting)
-  let assert Ok(config) = smtp.local_test("127.0.0.1", port, "[192.0.2.1]")
-  let assert delivery.Accepted(_) = smtp.send(config, mail())
-  let #(commands, _) = report(peer)
-  list.contains(commands, "EHLO [192.0.2.1]\r\n") |> should.be_true
+  let #(commands, _, _) = report(peer)
+  list.contains(commands, "EHLO " <> name <> "\r\n") |> should.be_true
 }
 
 /// RFC 5321 sections 4.1.2 and 4.1.3: a domain or a bracketed address literal.

@@ -1,10 +1,8 @@
 -module(correio_postgres_test_ffi).
 -export([proxy_start/0, proxy_url/1, proxy_arm/1, proxy_confirmed/1, proxy_stop/1]).
--export([database_url/0, stop_pool/1, parallel/2, counter/0, increment/1]).
+-export([database_url/0, stop_pool/1, parallel/2]).
 database_url() -> case os:getenv("DATABASE_URL") of false -> error(use_with_postgres_script); URL -> list_to_binary(URL) end.
 stop_pool(Pid) -> unlink(Pid), gen_server:stop(Pid, normal, 5000), nil.
-counter() -> atomics:new(1, []).
-increment(R) -> atomics:add_get(R, 1, 1).
 parallel(Inputs, Function) ->
   Parent = self(), Ref = make_ref(),
   Workers = [spawn_link(fun() -> receive {start, Ref} -> Parent ! {Ref, Function(Input)} end end) || Input <- Inputs],

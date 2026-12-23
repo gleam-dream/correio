@@ -18,6 +18,7 @@ def emit(name: str, value) -> None:
 raw = base64.b64decode(sys.argv[1])
 message = message_from_bytes(raw, policy=policy.default)
 defects = list(message.defects)
+emit("type", message.get_content_type())
 emit("subject", message["subject"])
 for field in ("from", "to", "cc", "reply-to"):
     header = message[field]

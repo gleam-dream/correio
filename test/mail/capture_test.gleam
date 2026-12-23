@@ -1,4 +1,3 @@
-import correio/address
 import correio/capture
 import correio/delivery
 import correio/message
@@ -6,17 +5,7 @@ import gleeunit/should
 import mail/fixture
 
 fn mail() -> message.Message {
-  let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      "Subject",
-      message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
-  mail
+  fixture.mail("Subject", message.Text("body"))
 }
 
 pub fn capture_is_bounded_explicit_and_isolated_test() {

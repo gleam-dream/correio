@@ -1,5 +1,5 @@
 -module(correio_mail_test_ffi).
--export([peer/1, report/1, report_closed/1, certificate/0, wire_semantics/1, wire_fields/1]).
+-export([peer/1, report/1, certificate/0, wire_fields/1]).
 
 certificate() -> {ok,Pem} = file:read_file("test/mail/certs/ca.pem"), Pem.
 peer(Mode) ->
@@ -45,7 +45,6 @@ loop(Socket,Mode) ->
                     application:ensure_all_started(ssl),
                     {ok,Tls}=ssl:handshake(Tcp,[{certfile,"test/mail/certs/cert.pem"},{keyfile,"test/mail/certs/key.pem"},{verify,verify_none}],2000),
                     loop({ssl,Tls},Mode);
-                <<"HELO",_/binary>> -> send(Socket,<<"250 test.local\r\n">>), loop(Socket,Mode);
                 <<"MAIL FROM:",_/binary>> -> send(Socket,<<"250 accepted\r\n">>), loop(Socket,Mode);
                 <<"RCPT TO:",_/binary>> ->
                     N=get(recipients)+1,put(recipients,N),
@@ -73,20 +72,11 @@ read_data(Socket) ->
 send({Module,Socket},Data) -> Module:send(Socket,Data).
 recv({Module,Socket}) -> Module:recv(Socket,0,3000).
 close({Module,Socket}) -> Module:close(Socket).
+%% The commands and data the peer received, and whether the client closed the
+%% connection first. A peer that never reports is a failure, not an empty session.
 report({Pid,Ref,L}) ->
-    receive {Ref,Commands,Data,_Closed} -> {Commands,Data}
-    after 4000 -> gen_tcp:close(L),exit(Pid,kill),{[],<<>>} end.
-report_closed({Pid,Ref,L}) ->
-    receive {Ref,_Commands,_Data,Closed} -> Closed
-    after 4000 -> gen_tcp:close(L),exit(Pid,kill),false end.
-
-wire_semantics(Raw) ->
-    %% Python's independent standard-library parser verifies this fixed public
-    %% test fixture. No production content is passed through command arguments.
-    Python = os:find_executable("python3"),
-    Script = "import base64,email,email.policy,sys; m=email.message_from_bytes(base64.b64decode(sys.argv[1]),policy=email.policy.default); p=list(m.iter_parts()); assert m.get_content_type()=='multipart/mixed'; assert p[0].get_payload(decode=True).replace(b'\\r\\n',b'\\n')==b'hello\\nworld'; assert p[1].get_payload(decode=True)==bytes([0,255,128,13,10]); assert p[1].get_filename()=='binary.dat'",
-    Port = open_port({spawn_executable,Python},[exit_status,{args,["-c",Script,binary_to_list(base64:encode(Raw))]}]),
-    receive {Port,{exit_status,Status}} -> Status =:= 0 after 3000 -> port_close(Port), false end.
+    receive {Ref,Commands,Data,Closed} -> {Commands,Data,Closed}
+    after 4000 -> gen_tcp:close(L),exit(Pid,kill),error(peer_timeout) end.
 
 %% Fields of a rendered message as an independent parser decodes them.
 wire_fields(Raw) ->
