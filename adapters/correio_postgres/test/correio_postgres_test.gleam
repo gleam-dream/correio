@@ -287,23 +287,83 @@ fn wait_for_lock(db: pog.Connection, remaining: Int) -> Bool {
   }
 }
 
-pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
-  let db = connect()
+/// Empties the table and stores `past` rows whose retention has ended and
+/// `retained` rows that end far in the future.
+fn store_rows(db: Pool, past past: Int, retained retained: Int) -> Nil {
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
-  let backing = postgres.new(db.name, codec())
   let assert Ok(_) =
     pog.query("delete from ecarta_challenges") |> pog.execute(db.data)
   let assert Ok(_) =
     pog.query(
       "insert into ecarta_challenges
       (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
-      select lpad(n::text, 43, '0'), '1', 'test', 'login', 'a@example.com', repeat('0', 64), 1, 2, 5, 'active'
-      from generate_series(1, 1001) n",
+      select lpad(n::text, 43, '0'), '1', 'test', 'login', 'a@example.com', repeat('0', 64),
+        1, case when n <= $1::int then 2 else 9000000000000000 end, 5, 'active'
+      from generate_series(1, $1::int + $2::int) n",
     )
+    |> pog.parameter(pog.int(past))
+    |> pog.parameter(pog.int(retained))
     |> pog.execute(db.data)
+  let assert Ok(_) =
+    pog.query("vacuum analyze ecarta_challenges") |> pog.execute(db.data)
+  Nil
+}
+
+pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
+  let db = connect()
+  store_rows(db, past: 1001, retained: 1)
+  let backing = postgres.new(db.name, codec())
   backing.cleanup() |> should.equal(Ok(1000))
   backing.cleanup() |> should.equal(Ok(1))
   backing.cleanup() |> should.equal(Ok(0))
+  stop_pool(db.pid)
+}
+
+/// Cleanup may run inside a request, so its cost follows the rows it removes
+/// and never the rows the table retains.
+pub fn cleanup_reads_no_retained_rows_test() {
+  let db = connect()
+  store_rows(db, past: 5, retained: 5000)
+  let before = retention_entries_read(db)
+  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(5))
+  let read = retention_entries_read(db) - before
+  { read >= 5 && read < 100 } |> should.be_true
+  stop_pool(db.pid)
+}
+
+/// The entries PostgreSQL has read from the retention index. The pool holds
+/// one connection, so the flush covers every statement the test has run.
+fn retention_entries_read(db: Pool) -> Int {
+  let assert Ok(_) =
+    pog.query("select pg_stat_force_next_flush()::text")
+    |> pog.execute(db.data)
+  let assert Ok(pog.Returned(_, [read])) =
+    pog.query(
+      "select idx_tup_read from pg_stat_user_indexes
+      where indexrelname = 'ecarta_challenges_retention'",
+    )
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(db.data)
+  read
+}
+
+pub fn concurrent_cleanups_never_wait_or_count_a_row_twice_test() {
+  let db = connect()
+  let other = connect()
+  store_rows(db, past: 1501, retained: 0)
+  // A row that another transaction holds is left for a later call.
+  let lock = lock_row(other, string.repeat("0", 42) <> "1")
+  let assert Ok(backing) = postgres.with_timeout(db.name, codec(), 2000)
+  backing.cleanup() |> should.equal(Ok(1000))
+  process.send(lock.release, Nil)
+  process.receive(lock.completed, 5000) |> should.equal(Ok(Nil))
+  parallel([db, other], fn(pool) {
+    let assert Ok(removed) = postgres.new(pool.name, codec()).cleanup()
+    removed
+  })
+  |> int.sum
+  |> should.equal(501)
+  stop_pool(other.pid)
   stop_pool(db.pid)
 }
 
