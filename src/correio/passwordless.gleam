@@ -103,19 +103,12 @@ pub fn issue(
   use now <- result.try(
     service.store.now() |> result.map_error(IssueUnanswered),
   )
-  use command <- result.try(
-    challenge.issue_command(
-      service.config,
-      id,
-      subject,
-      destination,
-      answer,
-      now,
-    )
+  use terms <- result.try(
+    challenge.terms(service.config, id, subject, destination, answer, now)
     |> result.replace_error(InvalidDestination),
   )
-  case service.store.issue(command) {
-    Ok(Ok(Nil)) -> Ok(Issued(id, answer, now, command.expires_at))
+  case service.store.issue(terms) {
+    Ok(Ok(Nil)) -> Ok(Issued(id, answer, now, terms.expires_at))
     Ok(Error(store.Full)) -> Error(StoreFull)
     Error(fault) -> Error(IssueUnanswered(fault))
   }

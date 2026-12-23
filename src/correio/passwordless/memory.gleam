@@ -135,16 +135,16 @@ pub fn supervised(config: Config(a)) -> ChildSpecification(store.Store(a)) {
 pub fn store(name: Name(Message(a))) -> store.Store(a) {
   store.Store(
     now: fn() { call(name, observe) },
-    issue: fn(command) {
+    issue: fn(terms) {
       call(name, fn(state: State(a)) {
         let #(state, now) = observe(state)
-        case dict.has_key(state.rows, command.id) {
+        case dict.has_key(state.rows, terms.id) {
           True -> #(state, Error(store.IncompatibleData))
           False -> {
             let state = make_room(state, now)
             case dict.size(state.rows) >= state.capacity {
               True -> #(state, Ok(Error(store.Full)))
-              False -> #(insert(state, store.issued(command)), Ok(Ok(Nil)))
+              False -> #(insert(state, store.issued(terms)), Ok(Ok(Nil)))
             }
           }
         }
@@ -201,18 +201,26 @@ fn observe(state: State(a)) -> #(State(a), Int) {
 fn insert(state: State(a), row: store.Row(a)) -> State(a) {
   State(
     ..state,
-    rows: dict.insert(state.rows, row.id, row),
-    expiries: index_insert(state.expiries, row.expires_at, row.id),
-    retentions: index_insert(state.retentions, row.retain_until, row.id),
+    rows: dict.insert(state.rows, row.terms.id, row),
+    expiries: index_insert(state.expiries, row.terms.expires_at, row.terms.id),
+    retentions: index_insert(
+      state.retentions,
+      row.terms.retain_until,
+      row.terms.id,
+    ),
   )
 }
 
 fn remove(state: State(a), row: store.Row(a)) -> State(a) {
   State(
     ..state,
-    rows: dict.delete(state.rows, row.id),
-    expiries: index_delete(state.expiries, row.expires_at, row.id),
-    retentions: index_delete(state.retentions, row.retain_until, row.id),
+    rows: dict.delete(state.rows, row.terms.id),
+    expiries: index_delete(state.expiries, row.terms.expires_at, row.terms.id),
+    retentions: index_delete(
+      state.retentions,
+      row.terms.retain_until,
+      row.terms.id,
+    ),
   )
 }
 
@@ -220,10 +228,11 @@ fn remove(state: State(a), row: store.Row(a)) -> State(a) {
 /// so a full store cannot discard its receipt before retention ends.
 fn update(state: State(a), row: store.Row(a)) -> State(a) {
   let expiries = case row.status {
-    store.Spent(_, _) -> index_delete(state.expiries, row.expires_at, row.id)
+    store.Spent(_, _) ->
+      index_delete(state.expiries, row.terms.expires_at, row.terms.id)
     store.Active | store.Withdrawn | store.TimedOut -> state.expiries
   }
-  State(..state, rows: dict.insert(state.rows, row.id, row), expiries:)
+  State(..state, rows: dict.insert(state.rows, row.terms.id, row), expiries:)
 }
 
 /// The row of the earliest entry of an index, when that entry is due.

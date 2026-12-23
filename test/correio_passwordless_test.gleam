@@ -81,7 +81,7 @@ pub fn no_error_shows_the_login_code_test() {
   let assert Ok(runtime) = start(2)
   let sent = process.new_subject()
   let silent =
-    store.Store(..runtime.store, issue: fn(command: store.Issue(Account)) {
+    store.Store(..runtime.store, issue: fn(command: store.Terms(Account)) {
       process.send(sent, #(command.id, command.verifier))
       Error(store.Unavailable)
     })
@@ -765,15 +765,17 @@ fn await_restart(name: Name(message), failed: Pid) -> Result(Pid, Nil)
 
 fn settled_row(status: store.Status, expires_at: Int) -> store.Row(Int) {
   store.Row(
-    id: "challenge",
-    subject: 1,
-    scope: "app",
-    purpose: "login",
-    destination: email,
-    verifier: "right-verifier",
-    expires_at:,
-    retain_until: 2000,
-    attempts: 3,
+    store.Terms(
+      id: "challenge",
+      subject: 1,
+      scope: "app",
+      purpose: "login",
+      destination: email,
+      verifier: "right-verifier",
+      expires_at:,
+      retain_until: 2000,
+      max_attempts: 3,
+    ),
     status:,
     failed_commands: [],
   )
@@ -807,7 +809,7 @@ pub fn settled_challenge_discloses_its_state_to_the_right_answer_test() {
   let spent = settled_row(store.Spent("first", 1001), 1010)
   let right = fn(command) { verify_command(command, "right-verifier") }
   store.verify_row(spent, right("first"), 1500)
-  |> should.equal(#(spent, Ok(store.Receipt(spent, 1001))))
+  |> should.equal(#(spent, Ok(store.Receipt(spent.terms, 1001))))
   store.verify_row(spent, right("second"), 1500)
   |> should.equal(#(spent, Error(store.Consumed)))
   store.verify_row(spent, right("first"), 2000)

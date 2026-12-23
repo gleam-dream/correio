@@ -117,3 +117,27 @@ case passwordless.verify(auth, attempt) {
 - `revoke` returns `store.RevokeRefusal`, as `store.revoke_row` does. A challenge that is not stored is `NoSuchChallenge`.
 
 The documentation of `correio/passwordless/store` lists every rule that a store must keep. Run `store_contract.broken_rules` and `store_contract.answers_without_storage` in the tests of the store: each returns an empty list for a sound one.
+
+## 4. A row holds the issued terms apart from the progress
+
+Affects custom stores, and applications that store a `store.Row` with their own codec.
+
+**What changed.** `store.Row` is `Row(terms: Terms(a), status: Status, failed_commands: List(String))`. `store.Terms` holds what was issued, and nothing changes it. It replaces `store.Issue`: a store's `issue` receives the terms, and `store.issued(terms)` gives the first row. `store.Receipt` holds `terms` instead of `row`.
+
+**Why.** An issue command had the fields of a row, and a row stored the attempts that remain beside the failed commands that determine them, so the two could disagree.
+
+**Before.**
+
+```gleam
+row.id
+row.attempts
+```
+
+**After.**
+
+```gleam
+row.terms.id
+store.remaining_attempts(row)
+```
+
+`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` reads an old row as `max_attempts: attempts + list.length(failed_commands)`. The PostgreSQL adapter does this, and its table does not change.

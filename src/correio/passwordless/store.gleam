@@ -21,8 +21,8 @@
 ////   already changes nothing and answers a fault. Replacing it would make a
 ////   used challenge active again.
 ////
-//// The service sends each `Issue` once. Code that wraps a store must not send it
-//// again: once a row is gone, the store cannot know it was used.
+//// The service sends each `Terms` once. Code that wraps a store must not send
+//// them again: once a row is gone, the store cannot know it was used.
 
 import gleam/list
 
@@ -64,8 +64,9 @@ pub type Status {
   TimedOut
 }
 
-pub type Row(a) {
-  Row(
+/// What was issued. Nothing changes it.
+pub type Terms(a) {
+  Terms(
     id: String,
     subject: a,
     scope: String,
@@ -74,24 +75,13 @@ pub type Row(a) {
     verifier: String,
     expires_at: Int,
     retain_until: Int,
-    attempts: Int,
-    status: Status,
-    failed_commands: List(String),
+    max_attempts: Int,
   )
 }
 
-pub type Issue(a) {
-  Issue(
-    id: String,
-    subject: a,
-    scope: String,
-    purpose: String,
-    destination: String,
-    verifier: String,
-    expires_at: Int,
-    retain_until: Int,
-    attempts: Int,
-  )
+/// The terms and what happened since.
+pub type Row(a) {
+  Row(terms: Terms(a), status: Status, failed_commands: List(String))
 }
 
 pub type Verify {
@@ -110,13 +100,13 @@ pub type Revoke {
 }
 
 pub type Receipt(a) {
-  Receipt(row: Row(a), authenticated_at: Int)
+  Receipt(terms: Terms(a), authenticated_at: Int)
 }
 
 pub type Store(a) {
   Store(
     now: fn() -> Result(Int, Fault),
-    issue: fn(Issue(a)) -> Result(Result(Nil, Full), Fault),
+    issue: fn(Terms(a)) -> Result(Result(Nil, Full), Fault),
     verify: fn(Verify) -> Result(Result(Receipt(a), Refusal), Fault),
     revoke: fn(Revoke) -> Result(Result(Nil, RevokeRefusal), Fault),
     /// Removes one batch of rows past retention, at most 1000, and returns how
@@ -125,20 +115,13 @@ pub type Store(a) {
   )
 }
 
-pub fn issued(command: Issue(a)) -> Row(a) {
-  Row(
-    command.id,
-    command.subject,
-    command.scope,
-    command.purpose,
-    command.destination,
-    command.verifier,
-    command.expires_at,
-    command.retain_until,
-    command.attempts,
-    Active,
-    [],
-  )
+pub fn issued(terms: Terms(a)) -> Row(a) {
+  Row(terms, Active, [])
+}
+
+/// Attempts left before the challenge is exhausted.
+pub fn remaining_attempts(row: Row(a)) -> Int {
+  row.terms.max_attempts - list.length(row.failed_commands)
 }
 
 /// Apply only while holding row authority. Time must be read after the lock.
@@ -156,18 +139,18 @@ pub fn verify_row(
   command: Verify,
   now: Int,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  let proven = constant_equal(row.verifier, command.verifier)
+  let proven = constant_equal(row.terms.verifier, command.verifier)
   case
-    row.scope == command.scope
-    && row.purpose == command.purpose
-    && row.destination == command.destination
+    row.terms.scope == command.scope
+    && row.terms.purpose == command.purpose
+    && row.terms.destination == command.destination
   {
     False -> #(row, Error(BindingMismatch))
     True ->
       case list.contains(row.failed_commands, command.command) {
         True -> #(row, Error(WrongAnswer))
         False ->
-          case row.status == Active && now < row.expires_at, proven {
+          case row.status == Active && now < row.terms.expires_at, proven {
             True, _ -> verify_live(row, command, now, proven)
             False, False -> #(row, Error(WrongAnswer))
             False, True -> settled(row, command, now)
@@ -182,17 +165,14 @@ fn verify_live(
   now: Int,
   proven: Bool,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case row.attempts <= 0, proven {
+  case remaining_attempts(row) <= 0, proven {
     True, _ -> #(row, Error(Exhausted))
     False, True -> {
       let next = Row(..row, status: Spent(command.command, now))
-      #(next, Ok(Receipt(next, now)))
+      #(next, Ok(Receipt(row.terms, now)))
     }
     False, False -> #(
-      Row(..row, attempts: row.attempts - 1, failed_commands: [
-        command.command,
-        ..row.failed_commands
-      ]),
+      Row(..row, failed_commands: [command.command, ..row.failed_commands]),
       Error(WrongAnswer),
     )
   }
@@ -204,9 +184,12 @@ fn settled(
   command: Verify,
   now: Int,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case now >= row.retain_until, row.status {
+  case now >= row.terms.retain_until, row.status {
     True, _ | False, Active -> #(Row(..row, status: TimedOut), Error(Expired))
-    False, Spent(id, at) if id == command.command -> #(row, Ok(Receipt(row, at)))
+    False, Spent(id, at) if id == command.command -> #(
+      row,
+      Ok(Receipt(row.terms, at)),
+    )
     False, Spent(_, _) -> #(row, Error(Consumed))
     False, TimedOut -> #(row, Error(Expired))
     False, Withdrawn -> #(row, Error(Revoked))
@@ -218,19 +201,21 @@ pub fn revoke_row(
   command: Revoke,
   now: Int,
 ) -> #(Row(a), Result(Nil, RevokeRefusal)) {
-  case row.scope == command.scope && row.purpose == command.purpose {
+  case
+    row.terms.scope == command.scope && row.terms.purpose == command.purpose
+  {
     False -> #(row, Error(OtherBinding))
     True ->
       case row.status {
         Spent(_, _) -> #(row, Error(AlreadyConsumed))
         TimedOut -> #(row, Error(AlreadyExpired))
         Withdrawn ->
-          case now >= row.retain_until {
+          case now >= row.terms.retain_until {
             True -> #(Row(..row, status: TimedOut), Error(AlreadyExpired))
             False -> #(row, Ok(Nil))
           }
         Active ->
-          case now >= row.expires_at {
+          case now >= row.terms.expires_at {
             True -> #(Row(..row, status: TimedOut), Error(AlreadyExpired))
             False -> #(Row(..row, status: Withdrawn), Ok(Nil))
           }

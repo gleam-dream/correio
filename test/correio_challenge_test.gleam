@@ -461,25 +461,25 @@ pub fn the_stored_form_round_trips_test() {
 
 pub fn the_stored_form_carries_the_keyed_verifier_not_the_answer_test() {
   let stored = challenge.to_stored(issued())
-  stored.id |> should.equal(id)
-  stored.subject |> should.equal(Account(7))
-  stored.scope |> should.equal("my-app")
-  stored.purpose |> should.equal("login")
-  stored.destination |> should.equal(email)
-  stored.expires_at |> should.equal(1010)
-  stored.retain_until |> should.equal(1110)
-  stored.attempts |> should.equal(2)
+  stored.terms.id |> should.equal(id)
+  stored.terms.subject |> should.equal(Account(7))
+  stored.terms.scope |> should.equal("my-app")
+  stored.terms.purpose |> should.equal("login")
+  stored.terms.destination |> should.equal(email)
+  stored.terms.expires_at |> should.equal(1010)
+  stored.terms.retain_until |> should.equal(1110)
+  stored.terms.max_attempts |> should.equal(2)
   stored.status |> should.equal(store.Active)
   stored.failed_commands |> should.equal([])
-  string.length(stored.verifier) |> should.equal(64)
-  string.contains(stored.verifier, answer) |> should.be_false
+  string.length(stored.terms.verifier) |> should.equal(64)
+  string.contains(stored.terms.verifier, answer) |> should.be_false
 }
 
 /// The verifier of these inputs, computed outside Correio: HMAC-SHA256 over the
 /// length-prefixed fields. A different value here would refuse every answer to
 /// a challenge that is already stored.
 pub fn the_verifier_format_is_stable_test() {
-  challenge.to_stored(issued()).verifier
+  challenge.to_stored(issued()).terms.verifier
   |> should.equal(
     "F8F869450BB1BEAD04EE20D939E75DDD51485101FC845586DAABBD99B84C201E",
   )
@@ -500,33 +500,78 @@ pub fn a_malformed_stored_form_is_refused_test() {
   let #(once, _) = verify(issued(), "a", "000000", 1001)
   let once = challenge.to_stored(once)
   let refused = [
-    #(store.Row(..stored, id: ""), challenge.MalformedId),
-    #(store.Row(..stored, id: "a\nb"), challenge.MalformedId),
-    #(store.Row(..stored, destination: ""), challenge.MalformedDestination),
-    #(store.Row(..stored, verifier: ""), challenge.MalformedVerifier),
     #(
-      store.Row(..stored, verifier: "right-verifier"),
+      store.Row(..stored, terms: store.Terms(..stored.terms, id: "")),
+      challenge.MalformedId,
+    ),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, id: "a\nb")),
+      challenge.MalformedId,
+    ),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, destination: "")),
+      challenge.MalformedDestination,
+    ),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, verifier: "")),
       challenge.MalformedVerifier,
     ),
     #(
-      store.Row(..stored, verifier: string.lowercase(stored.verifier)),
+      store.Row(
+        ..stored,
+        terms: store.Terms(..stored.terms, verifier: "right-verifier"),
+      ),
       challenge.MalformedVerifier,
     ),
-    #(store.Row(..stored, retain_until: 1010), challenge.InconsistentTimes),
-    #(store.Row(..stored, retain_until: 900), challenge.InconsistentTimes),
     #(
-      store.Row(..stored, retain_until: 1010 + 2_592_000_001),
+      store.Row(
+        ..stored,
+        terms: store.Terms(
+          ..stored.terms,
+          verifier: string.lowercase(stored.terms.verifier),
+        ),
+      ),
+      challenge.MalformedVerifier,
+    ),
+    #(
+      store.Row(
+        ..stored,
+        terms: store.Terms(..stored.terms, retain_until: 1010),
+      ),
       challenge.InconsistentTimes,
     ),
-    #(store.Row(..stored, attempts: -1), challenge.InconsistentAttempts),
-    #(store.Row(..stored, attempts: 101), challenge.InconsistentAttempts),
-    #(store.Row(..once, attempts: 100), challenge.InconsistentAttempts),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, retain_until: 900)),
+      challenge.InconsistentTimes,
+    ),
+    #(
+      store.Row(
+        ..stored,
+        terms: store.Terms(..stored.terms, retain_until: 1010 + 2_592_000_001),
+      ),
+      challenge.InconsistentTimes,
+    ),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, max_attempts: -1)),
+      challenge.InconsistentAttempts,
+    ),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, max_attempts: 101)),
+      challenge.InconsistentAttempts,
+    ),
+    #(
+      store.Row(..once, terms: store.Terms(..once.terms, max_attempts: 0)),
+      challenge.InconsistentAttempts,
+    ),
     #(
       store.Row(..once, failed_commands: ["a", "a"]),
       challenge.InconsistentAttempts,
     ),
     #(store.Row(..once, failed_commands: [""]), challenge.InconsistentAttempts),
-    #(store.Row(..stored, attempts: 0), challenge.InconsistentAttempts),
+    #(
+      store.Row(..stored, terms: store.Terms(..stored.terms, max_attempts: 0)),
+      challenge.InconsistentAttempts,
+    ),
     #(
       store.Row(..stored, status: store.Spent("first", 1010)),
       challenge.InconsistentStatus,
@@ -542,7 +587,6 @@ pub fn a_malformed_stored_form_is_refused_test() {
     #(
       store.Row(
         ..once,
-        attempts: 0,
         failed_commands: ["a", "b"],
         status: store.Spent("winner", 1005),
       ),

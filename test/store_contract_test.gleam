@@ -100,7 +100,7 @@ fn custom(flaw: Flaw) -> store.Store(String) {
       ReturnsAnotherReceipt -> #(
         next,
         result.map(reply, fn(receipt) {
-          store.Receipt(..receipt, row: store.Row(..receipt.row, id: "other"))
+          store.Receipt(..receipt, terms: store.Terms(..row.terms, id: "other"))
         }),
       )
       _ -> #(next, reply)
@@ -108,12 +108,12 @@ fn custom(flaw: Flaw) -> store.Store(String) {
   }
   store.Store(
     now: fn() { Ok(now()) },
-    issue: fn(command) {
+    issue: fn(terms) {
       run(fn(rows) {
-        case dict.has_key(rows, command.id) && flaw != Overwrites {
+        case dict.has_key(rows, terms.id) && flaw != Overwrites {
           True -> #(rows, Error(store.IncompatibleData))
           False -> #(
-            dict.insert(rows, command.id, store.issued(command)),
+            dict.insert(rows, terms.id, store.issued(terms)),
             Ok(Ok(Nil)),
           )
         }

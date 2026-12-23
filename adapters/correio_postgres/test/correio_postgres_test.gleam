@@ -544,7 +544,7 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
   |> should.equal(Error(store.Unavailable))
   backing.revoke(store.Revoke(absent, "test", "login"))
   |> should.equal(Error(store.Unavailable))
-  backing.issue(store.Issue(
+  backing.issue(store.Terms(
     absent,
     Account(1),
     "test",
@@ -591,6 +591,54 @@ fn unanswered_revoke(
 ) -> Nil {
   let assert Error(auth.RevokeUnanswered(fault)) = result
   fault |> should.equal(expected)
+}
+
+/// The `attempts` column holds the tries that remain. A row holds the limit and
+/// the failed commands instead. These two tests fix the conversion each way.
+pub fn a_saved_row_stores_the_tries_that_remain_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let service = service(db)
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
+  let column = fn() {
+    let assert Ok(pog.Returned(_, [found])) =
+      pog.query(
+        "select attempts, cardinality(failed_commands) from ecarta_challenges where id = $1",
+      )
+      |> pog.parameter(pog.text(issued.id))
+      |> pog.returning({
+        use attempts <- decode.field(0, decode.int)
+        use failed <- decode.field(1, decode.int)
+        decode.success(#(attempts, failed))
+      })
+      |> pog.execute(db.data)
+    found
+  }
+  let #(limit, failed) = column()
+  failed |> should.equal(0)
+  auth.verify(service, auth.attempt(service, issued.id, email, "wrong"))
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  column() |> should.equal(#(limit - 1, 1))
+  stop_pool(db.pid)
+}
+
+pub fn a_loaded_row_allows_the_tries_that_remain_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let service = service(db)
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
+  let assert Ok(_) =
+    pog.query(
+      "update ecarta_challenges set attempts = 1, failed_commands = array['a','b'] where id = $1",
+    )
+    |> pog.parameter(pog.text(issued.id))
+    |> pog.execute(db.data)
+  let wrong = fn() {
+    auth.verify(service, auth.attempt(service, issued.id, email, "wrong"))
+  }
+  wrong() |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  wrong() |> should.equal(Error(auth.Refused(store.Exhausted)))
+  stop_pool(db.pid)
 }
 
 /// Replacing a stored identifier would make a used challenge active again.
