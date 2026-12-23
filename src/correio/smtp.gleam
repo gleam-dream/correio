@@ -91,21 +91,9 @@ fn configure(
     False, _, _, _ -> Error(InvalidHost)
     _, False, _, _ -> Error(InvalidPort)
     _, _, False, _ -> Error(InvalidClientName)
-    True, True, True, LocalTestPlaintext ->
-      case list.contains(["localhost", "127.0.0.1", "::1"], host) {
-        True ->
-          Ok(Config(
-            host,
-            port,
-            client_name,
-            security,
-            None,
-            10_000,
-            None,
-            message.default_limits(),
-          ))
-        False -> Error(InvalidHost)
-      }
+    _, _, _, LocalTestPlaintext
+      if host != "localhost" && host != "127.0.0.1" && host != "::1"
+    -> Error(InvalidHost)
     True, True, True, _ ->
       Ok(Config(
         host,
