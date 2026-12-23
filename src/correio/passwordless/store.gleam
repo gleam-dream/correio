@@ -120,12 +120,14 @@ pub fn issued(command: Issue(a)) -> Row(a) {
 
 /// Apply only while holding row authority. Time must be read after the lock.
 ///
-/// Nothing about a challenge is disclosed without proof of its secret. The
-/// verifier is compared in constant time before any state is examined. A row
-/// that can no longer be spent (consumed, withdrawn, timed out, or past its
+/// How a settled challenge ended is disclosed only with proof of its secret.
+/// The verifier is compared in constant time before any state is examined. A
+/// row that can no longer be spent (consumed, withdrawn, timed out, or past its
 /// expiry or retention) answers a wrong verifier as `WrongAnswer` and records
 /// nothing. Only the right verifier learns the real refusal, or receives the
-/// original receipt when it retries the command that spent the row.
+/// original receipt when it retries the command that spent the row. Without
+/// that proof a caller can still learn that the binding does not match, or that
+/// a live challenge has no attempt left.
 pub fn verify_row(
   row: Row(a),
   command: Verify,

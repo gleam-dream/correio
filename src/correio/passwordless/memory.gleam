@@ -5,6 +5,7 @@
 //// application need not schedule `cleanup`. Capacity still bounds retained
 //// rows: rate-limit issuance per destination and origin in the application.
 
+import correio/challenge
 import correio/passwordless/store
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Name, type Pid}
@@ -67,7 +68,7 @@ const cleanup_batch = 1000
 /// retention on its own timer, once a minute.
 ///
 /// Create the name once at application start, never from request input, and
-/// pass it to both `supervised` and `store`.
+/// pass it to both `new` and `store`.
 pub fn new(
   name: Name(Message(a)),
   capacity: Int,
@@ -111,7 +112,7 @@ pub fn supervised(config: Config(a)) -> ChildSpecification(store.Store(a)) {
   supervision.worker(fn() {
     let state =
       State(
-        new_incarnation(),
+        challenge.random_id(),
         config.clock,
         0,
         dict.new(),
@@ -179,28 +180,10 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
       |> result.flatten
     },
     verify: fn(command) {
-      call(name, fn(state: State(a)) {
-        case dict.get(state.rows, command.id) {
-          Error(_) -> #(state, Error(store.Missing))
-          Ok(row) -> {
-            let #(state, now) = observe(state)
-            let #(next, reply) = store.verify_row(row, command, now)
-            #(update(state, next), reply)
-          }
-        }
-      })
+      transition(name, command.id, store.verify_row, command)
     },
     revoke: fn(command) {
-      call(name, fn(state: State(a)) {
-        case dict.get(state.rows, command.id) {
-          Error(_) -> #(state, Error(store.Missing))
-          Ok(row) -> {
-            let #(state, now) = observe(state)
-            let #(next, reply) = store.revoke_row(row, command, now)
-            #(update(state, next), reply)
-          }
-        }
-      })
+      transition(name, command.id, store.revoke_row, command)
     },
     cleanup: fn(limit) {
       case limit > 0 && limit <= 1000 {
@@ -213,6 +196,27 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
       }
     },
   )
+}
+
+/// Applies a row transition to the stored challenge `id` in one serialized
+/// command.
+fn transition(
+  name: Name(Message(a)),
+  id: String,
+  apply: fn(store.Row(a), command, Int) ->
+    #(store.Row(a), Result(reply, store.Refusal)),
+  command: command,
+) -> Result(Result(reply, store.Refusal), store.Fault) {
+  call(name, fn(state: State(a)) {
+    case dict.get(state.rows, id) {
+      Error(_) -> #(state, Error(store.Missing))
+      Ok(row) -> {
+        let #(state, now) = observe(state)
+        let #(next, reply) = apply(row, command, now)
+        #(update(state, next), reply)
+      }
+    }
+  })
 }
 
 /// The store's time: the clock, but never below the latest time the store
@@ -302,9 +306,6 @@ fn call(
   name: Name(Message(a)),
   function: fn(State(a)) -> #(State(a), reply),
 ) -> Result(reply, store.Fault)
-
-@external(erlang, "correio_auth_memory_ffi", "incarnation")
-fn new_incarnation() -> String
 
 @external(erlang, "correio_auth_memory_ffi", "system_milliseconds")
 fn system_milliseconds() -> Int

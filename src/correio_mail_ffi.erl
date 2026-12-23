@@ -1,6 +1,10 @@
 -module(correio_mail_ffi).
 -export([parse_mailbox/1, safe_header/1, valid_header_name/1, valid_custom_header/2, valid_content_type/1, valid_content_id/1, valid_message_id_local/1, encode/10]).
 
+%% RFC 5322 atom and dot-atom-text.
+-define(ATOM, "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+").
+-define(DOT_ATOM, <<"\\A" ?ATOM "(?:\\." ?ATOM ")*\\z">>).
+
 %% The quoted-printable escape of each byte value, indexed by value + 1.
 -define(ESCAPED, {
     <<"=00">>, <<"=01">>, <<"=02">>, <<"=03">>, <<"=04">>, <<"=05">>, <<"=06">>, <<"=07">>,
@@ -39,10 +43,8 @@
 parse_mailbox(Value) when byte_size(Value) =< 254 ->
     case binary:split(Value, <<"@">>, [global]) of
         [Local, Domain] when byte_size(Local) > 0, byte_size(Local) =< 64, byte_size(Domain) > 0 ->
-            Atom = <<"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+">>,
-            Pattern = <<"\\A", Atom/binary, "(?:\\.", Atom/binary, ")*\\z">>,
             Labels = binary:split(Domain, <<".">>, [global]),
-            case matches(Local, Pattern) andalso lists:all(fun valid_label/1, Labels) of
+            case matches(Local, ?DOT_ATOM) andalso lists:all(fun valid_label/1, Labels) of
                 true -> {ok, <<Local/binary, "@", (string:lowercase(Domain))/binary>>};
                 false -> {error, nil}
             end;
@@ -56,14 +58,14 @@ safe_header(Value) ->
     catch _:_ -> false end.
 valid_header_name(Value) -> byte_size(Value) =< 64 andalso matches(Value, <<"\\A[A-Za-z0-9][A-Za-z0-9-]*\\z">>).
 valid_custom_header(Name,Value) -> byte_size(Name) + byte_size(Value) + 2 =< 998 andalso
-    lists:all(fun(C) -> C >= 32 andalso C =< 126 end,binary_to_list(Value)).
+    printable_ascii(Value).
 valid_content_type(Value) -> byte_size(Value) =< 127 andalso
     not lists:member(hd(binary:split(string:lowercase(Value), <<"/">>)), [<<"message">>,<<"multipart">>]) andalso
     matches(Value, <<"\\A[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\\z">>).
 valid_content_id(Value) -> byte_size(Value) > 0 andalso byte_size(Value) =< 254 andalso matches(Value, <<"\\A[A-Za-z0-9][A-Za-z0-9@._+-]*\\z">>).
 %% RFC 5322 id-left as dot-atom-text: atoms of atext joined by single dots.
 valid_message_id_local(Value) -> byte_size(Value) > 0 andalso byte_size(Value) =< 512 andalso
-    matches(Value, <<"\\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\\z">>).
+    matches(Value, ?DOT_ATOM).
 matches(Value, Pattern) -> re:run(Value, Pattern, [{capture, none}]) =:= match.
 
 %% Returns the message bytes. The output is a function of the arguments alone:
@@ -77,14 +79,12 @@ encode(MessageId, Seconds, From, To, Cc, Subject, Body, ReplyTo, Headers, Attach
             ++ [{<<"Subject">>, subject(Subject)}, {<<"MIME-Version">>, <<"1.0">>},
                 {<<"Date">>, mail_date(Seconds)}, {<<"Message-ID">>, MessageId}]
             ++ Headers,
-        {Inline, Files} = lists:partition(fun({_,_,_,D}) -> element_or_atom(D) =:= inline end, Attachments),
+        {Inline, Files} = lists:partition(fun({_,_,_,D}) -> is_tuple(D) end, Attachments),
         Content = body_with_inline(Body, Inline),
         Mixed = case Attachments of [] -> Content; _ -> multipart(<<"mixed">>, [Content | [attachment(A) || A <- Files]]) end,
         {ok, iolist_to_binary([headers(Base), Mixed])}
     catch _:_ -> {error, encoding_failed} end.
 
-element_or_atom(T) when is_tuple(T) -> element(1,T);
-element_or_atom(A) -> A.
 optional_header(_, []) -> [];
 optional_header(Name, Addresses) -> [{Name, mailboxes(Addresses)}].
 mailboxes(Addresses) -> lists:join(<<",\r\n ">>, [mailbox(A) || A <- Addresses]).
@@ -129,7 +129,7 @@ fold_chunks([Chunk | Rest], Used) -> [Chunk | fold_chunks(Rest, Used + byte_size
 display_name(Name) ->
     Plain = printable_ascii(Name) andalso byte_size(Name) =< 60
         andalso binary:match(Name, <<"=?">>) =:= nomatch,
-    Atoms = matches(Name, <<"\\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?: [A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\\z">>),
+    Atoms = matches(Name, <<"\\A" ?ATOM "(?: " ?ATOM ")*\\z">>),
     case {Plain, Atoms} of
         {true, true} -> Name;
         {true, false} -> [$", re:replace(Name, <<"[\\\\\"]">>, <<"\\\\&">>, [global]), $"];

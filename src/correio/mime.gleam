@@ -44,20 +44,13 @@ pub fn render_with_limits(
     v.subject,
     v.body,
     v.reply_to
-      |> gleam_option_map(fn(a) { #(address.email(a), address.name(a)) }),
+      |> option.map(fn(a) { #(address.email(a), address.name(a)) }),
     v.headers,
     attachments,
   ))
   case bit_array.byte_size(bytes) <= message.maximum_submission_bytes(limits) {
     True -> Ok(Rendered(bytes, v.message_id))
     False -> Error(message.SubmissionTooLarge)
-  }
-}
-
-fn gleam_option_map(value: Option(a), f: fn(a) -> b) -> Option(b) {
-  case value {
-    option.Some(a) -> option.Some(f(a))
-    option.None -> option.None
   }
 }
 

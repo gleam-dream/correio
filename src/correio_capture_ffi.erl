@@ -1,6 +1,6 @@
 -module(correio_capture_ffi).
--export([start/1, record/2, read/1, entries/1, position/1, since/1,
-         since_for/2, now_ms/0, sleep/1, clear/1, stop/1]).
+-export([start/1, record/2, entries/1, position/1, since/1,
+         since_for/2, now_ms/0, clear/1, stop/1]).
 start(Capacity) ->
     Owner = self(),
     spawn(fun() -> Monitor = monitor(process,Owner), loop(Monitor,Capacity,0,0,[]) end).
@@ -13,9 +13,6 @@ loop(Owner,Capacity,Size,Position,Entries) ->
             loop(Owner,Capacity,Size+1,Next,[{entry,Next,Message}|Entries]);
         {From, Ref, {record,_}} ->
             From ! {Ref,full}, loop(Owner,Capacity,Size,Position,Entries);
-        {From,Ref,read} ->
-            From ! {Ref,{ok,[M || {entry,_,M} <- lists:reverse(Entries)]}},
-            loop(Owner,Capacity,Size,Position,Entries);
         {From,Ref,entries} ->
             From ! {Ref,{ok,lists:reverse(Entries)}},
             loop(Owner,Capacity,Size,Position,Entries);
@@ -34,13 +31,11 @@ record(Handle,Message) ->
         {error,deadline_exceeded} -> uncertain;
         Result -> Result
     end.
-read(Handle) -> call(Handle,read).
 entries(Handle) -> call(Handle,entries).
 position(Handle) -> call(Handle,position).
 since(Checkpoint) -> since_for(Checkpoint,1000).
 since_for({checkpoint,Handle,Position},Timeout) -> call(Handle,{since,Position},Timeout).
 now_ms() -> erlang:monotonic_time(millisecond).
-sleep(Milliseconds) -> timer:sleep(Milliseconds), nil.
 clear(Handle) -> call(Handle,clear).
 stop(Handle) -> call(Handle,stop).
 call(Handle,Command) -> call(Handle,Command,1000).

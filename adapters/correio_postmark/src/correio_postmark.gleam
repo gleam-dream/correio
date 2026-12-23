@@ -477,8 +477,8 @@ fn response(
 }
 
 /// The outcome a status carries without its body. Both a read response and a
-/// status HTTP Gun retained after refusing an oversized body use this mapping,
-/// so the body size never changes how a status is reported.
+/// status HTTP Gun retained after refusing an oversized body use this mapping.
+/// Only the body proves acceptance, so a success status alone stays unknown.
 fn status_outcome(status: Int) -> delivery.Outcome {
   case status {
     429 -> delivery.Rejected(delivery.Temporary)
