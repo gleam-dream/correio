@@ -24,9 +24,4 @@
     title: [Usage example],
     body: [Runnable code that demonstrates one documented usage topic and is compiled and executed by the repository gate.],
   ),
-  (
-    slug: "term-benchmark-workload",
-    title: [Benchmark workload],
-    body: [One named measurement case with fixed warmup, repetitions, concurrency, and policy. A workload result is delimited by its recorded host and source digest.],
-  ),
 )
