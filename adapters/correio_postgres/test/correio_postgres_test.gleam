@@ -287,6 +287,26 @@ fn wait_for_lock(db: pog.Connection, remaining: Int) -> Bool {
   }
 }
 
+pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let backing = postgres.new(db.name, codec())
+  let assert Ok(_) =
+    pog.query("delete from ecarta_challenges") |> pog.execute(db.data)
+  let assert Ok(_) =
+    pog.query(
+      "insert into ecarta_challenges
+      (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
+      select lpad(n::text, 43, '0'), '1', 'test', 'login', 'a@example.com', repeat('0', 64), 1, 2, 5, 'active'
+      from generate_series(1, 1001) n",
+    )
+    |> pog.execute(db.data)
+  backing.cleanup() |> should.equal(Ok(1000))
+  backing.cleanup() |> should.equal(Ok(1))
+  backing.cleanup() |> should.equal(Ok(0))
+  stop_pool(db.pid)
+}
+
 pub fn database_codec_mismatch_and_cleanup_test() {
   let db = connect()
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
@@ -303,7 +323,7 @@ pub fn database_codec_mismatch_and_cleanup_test() {
     )
     |> pog.parameter(pog.text(challenge.id(issued.challenge)))
     |> pog.execute(db.data)
-  postgres.new(db.name, codec()).cleanup(1) |> should.equal(Ok(1))
+  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1))
   stop_pool(db.pid)
 }
 
@@ -383,7 +403,7 @@ pub fn challenge_survives_pool_restart_and_stopped_pool_is_typed_test() {
     auth.issue(service(first), Account(9), email, auth.MagicLink)
   let backing = postgres.new(first.name, codec())
   stop_pool(first.pid)
-  backing.cleanup(10) |> should.be_error
+  backing.cleanup() |> should.be_error
   postgres.migrate(first.data) |> should.be_error
   let restarted = connect()
   let assert Ok(evidence) =
@@ -436,7 +456,7 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
     "postgresql",
   ))
   |> should.equal(Error(store.Unavailable))
-  backing.cleanup(10) |> should.equal(Error(store.Unavailable))
+  backing.cleanup() |> should.equal(Error(store.Unavailable))
   auth.revoke(service(db), absent)
   |> should.equal(Error(auth.RevokeFailed(store.Unavailable)))
   stop_pool(db.pid)
@@ -449,7 +469,7 @@ pub fn missing_schema_is_a_definite_fault_test() {
   |> should.equal(Error(auth.IssueFailed(store.IncompatibleData)))
   auth.revoke(service(db), absent)
   |> should.equal(Error(auth.RevokeFailed(store.IncompatibleData)))
-  backing.cleanup(10) |> should.equal(Error(store.IncompatibleData))
+  backing.cleanup() |> should.equal(Error(store.IncompatibleData))
   // The rolled-back transaction left the connection usable.
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let assert Ok(_) = auth.issue(service(db), Account(1), email, auth.MagicLink)

@@ -115,9 +115,9 @@ pub fn issue_recovery_capacity_cleanup_and_stop_test() {
   auth.issue(service, Account(8), email, auth.MagicLink)
   |> should.equal(Error(auth.IssueFailed(store.Capacity)))
   clock_set(clock, 1029)
-  backing.cleanup(10) |> should.equal(Ok(0))
+  backing.cleanup() |> should.equal(Ok(0))
   clock_set(clock, 1030)
-  backing.cleanup(10) |> should.equal(Ok(1))
+  backing.cleanup() |> should.equal(Ok(1))
   let assert Ok(_) = auth.issue(service, Account(8), email, auth.MagicLink)
   stop(runtime)
   auth.issue(service, Account(8), email, auth.MagicLink)
@@ -209,6 +209,23 @@ fn increment(clock: Clock) -> Int
 @external(erlang, "correio_auth_test_ffi", "parallel")
 fn parallel(count: Int, function: fn() -> a) -> List(a)
 
+pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
+  let clock = clock_new(1000)
+  let assert Ok(runtime) = start_with_clock(1001, fn() { clock_get(clock) })
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
+  let service = auth.new(runtime.store, rules)
+  list.repeat(Nil, 1001)
+  |> list.each(fn(_) {
+    let assert Ok(_) = auth.issue(service, Account(1), email, auth.MagicLink)
+  })
+  clock_set(clock, 1030)
+  runtime.store.cleanup() |> should.equal(Ok(1000))
+  runtime.store.cleanup() |> should.equal(Ok(1))
+  runtime.store.cleanup() |> should.equal(Ok(0))
+  stop(runtime)
+}
+
 pub fn recovery_expires_without_cleanup_and_cannot_reinsert_after_cleanup_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(10, fn() { clock_get(clock) })
@@ -234,10 +251,10 @@ pub fn recovery_expires_without_cleanup_and_cannot_reinsert_after_cleanup_test()
   clock_set(clock, 1030)
   auth.recover_verify(verify_recovery)
   |> should.equal(Error(auth.Refused(store.Expired)))
-  backing.cleanup(10) |> should.equal(Ok(2))
+  backing.cleanup() |> should.equal(Ok(2))
   // Always-unknown adapter still cannot recreate an expired command.
   let assert Error(auth.IssueUnknown(_)) = auth.recover_issue(issue_recovery)
-  backing.cleanup(10) |> should.equal(Ok(0))
+  backing.cleanup() |> should.equal(Ok(0))
   stop(runtime)
 }
 
@@ -328,7 +345,7 @@ pub fn store_removes_rows_past_retention_without_a_cleanup_call_test() {
   // The store samples its clock only inside a command or its own cleanup, and
   // no command runs here, so this sample is the store's own cleanup.
   await_sample(1030) |> should.equal(Ok(Nil))
-  backing.cleanup(10) |> should.equal(Ok(0))
+  backing.cleanup() |> should.equal(Ok(0))
   stop(runtime)
 }
 
@@ -410,7 +427,7 @@ pub fn clock_rollback_cannot_revive_a_discarded_expired_challenge_test() {
   let short = auth.new(unreliable, short)
   let assert Ok(_) = auth.issue(short, Account(2), email, auth.MagicLink)
   clock_set(clock, 1020)
-  backing.cleanup(10) |> should.equal(Ok(1))
+  backing.cleanup() |> should.equal(Ok(1))
   clock_set(clock, 1005)
   auth.recover_issue(recovery)
   |> should.equal(Error(auth.IssueFailed(store.IssueExpired)))
