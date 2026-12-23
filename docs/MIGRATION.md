@@ -25,3 +25,35 @@ let assert Ok(removed) = store.cleanup()
 ```
 
 A caller that repeats until everything is removed stops when the result is 0, not when it is below its former limit. A custom store drops the parameter and removes one batch of at most 1000.
+
+## 2. An SMTP configuration carries its transport in its type
+
+Affects code that names the type `smtp.Config`, chooses plaintext or TLS at run time, or matches `smtp.PlaintextCredentialsForbidden`.
+
+**What changed.** `smtp.starttls` and `smtp.implicit_tls` return `smtp.Config(smtp.Tls)`. `smtp.local_test` returns `smtp.Config(smtp.LocalPlaintext)`. `smtp.credentials` and `smtp.trust_roots` accept only `smtp.Config(smtp.Tls)`; `deadline`, `limits`, `send`, and `sender` accept both. `smtp.PlaintextCredentialsForbidden` and the type `smtp.Security` are gone.
+
+**Why.** Trust roots set on a plaintext configuration were accepted and never used. Credentials on plaintext were refused only at run time. Neither compiles now.
+
+Code that builds one kind of configuration and passes it straight to `smtp.sender` does not change. Choosing between `starttls` and `implicit_tls` does not change either, because both are TLS.
+
+**Before.**
+
+```gleam
+let config: Result(smtp.Config, smtp.ConfigError) = case local {
+  True -> smtp.local_test("localhost", 2525, "localhost")
+  False -> smtp.starttls("smtp.example.com", 587, "app.example.com")
+}
+let assert Ok(sender) = config |> result.map(smtp.sender)
+```
+
+**After.** Join the branches at `delivery.Sender`.
+
+```gleam
+let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
+  True ->
+    smtp.local_test("localhost", 2525, "localhost") |> result.map(smtp.sender)
+  False ->
+    smtp.starttls("smtp.example.com", 587, "app.example.com")
+    |> result.map(smtp.sender)
+}
+```

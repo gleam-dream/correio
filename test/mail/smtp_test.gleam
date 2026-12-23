@@ -183,10 +183,11 @@ pub fn smtp_configuration_rejects_invalid_boundaries_test() {
   smtp.starttls("mail.example.com", 0, "localhost") |> should.be_error
   smtp.local_test("mail.example.com", 25, "localhost") |> should.be_error
   let assert Ok(local) = smtp.local_test("127.0.0.1", 25, "localhost")
-  smtp.credentials(local, "user", "pass")
-  |> should.equal(Error(smtp.PlaintextCredentialsForbidden))
   smtp.deadline(local, 0) |> should.equal(Error(smtp.InvalidDeadline))
-  smtp.trust_roots(local, <<>>) |> should.equal(Error(smtp.InvalidTrustRoots))
+  let assert Ok(tls) = smtp.starttls("mail.example.com", 587, "localhost")
+  smtp.credentials(tls, "", "pass")
+  |> should.equal(Error(smtp.InvalidCredentials))
+  smtp.trust_roots(tls, <<>>) |> should.equal(Error(smtp.InvalidTrustRoots))
 }
 
 pub fn terminal_line_feed_in_smtp_host_is_refused_test() {

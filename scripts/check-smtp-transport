@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The compiler must refuse credentials and trust roots on a plaintext SMTP
+# configuration. The same calls on a TLS configuration must compile, so a
+# refusal here comes from the transport and nothing else.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+mkdir -p "$fixture/src"
+cat >"$fixture/gleam.toml" <<TOML
+name = "smtp_transport_fixture"
+version = "0.0.0"
+target = "erlang"
+[dependencies]
+correio = { path = "$root" }
+TOML
+compiles() {
+  cat >"$fixture/src/smtp_transport_fixture.gleam" <<GLEAM
+import correio/smtp
+
+pub fn configure() {
+  let assert Ok(config) = smtp.$1("localhost", 2525, "localhost")
+  smtp.$2
+}
+GLEAM
+  (cd "$fixture" && gleam check >check.log 2>&1)
+}
+for call in 'credentials(config, "user", "password")' 'trust_roots(config, <<>>)'; do
+  if ! compiles starttls "$call"; then
+    cat "$fixture/check.log" >&2
+    echo "FAIL: $call was refused on a TLS configuration" >&2
+    exit 1
+  fi
+  if compiles local_test "$call"; then
+    echo "FAIL: $call was accepted on a plaintext configuration" >&2
+    exit 1
+  fi
+  if ! grep -q 'LocalPlaintext' "$fixture/check.log"; then
+    cat "$fixture/check.log" >&2
+    echo "FAIL: $call was refused for another reason" >&2
+    exit 1
+  fi
+done
+echo 'SMTP transport compiler fixture: plaintext credentials and trust roots rejected.'
