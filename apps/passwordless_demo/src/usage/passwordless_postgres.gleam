@@ -50,9 +50,7 @@ pub fn run(database_url: String) -> Nil {
   let assert Ok(evidence) =
     passwordless.verify(
       auth,
-      challenge.id(issued.challenge),
-      "alice@example.com",
-      issued.answer,
+      passwordless.attempt(auth, issued.id, "alice@example.com", issued.answer),
     )
   assert challenge.subject(evidence) == AccountId(42)
 

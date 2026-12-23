@@ -20,14 +20,14 @@
     body: [The stable identity of one confirmed consumption. An application uses it as the idempotency identity of its own session publication.],
   ),
   (
-    slug: "term-recovery",
-    title: [Recovery],
-    body: [An opaque retained command that resolves an uncertain storage acknowledgement without issuing another challenge or granting another consumption.],
+    slug: "term-attempt",
+    title: [Attempt],
+    body: [One submission of an answer by a person, with its own identity. Asking the store about the same attempt again returns the answer recorded for it, and never judges it a second time.],
   ),
   (
     slug: "term-retention",
     title: [Retention],
-    body: [The interval during which terminal challenge records preserve replay refusal and recovery receipts after their authentication opportunity ends.],
+    body: [The interval during which terminal challenge records preserve replay refusal and the receipts of repeated attempts after their authentication opportunity ends.],
   ),
   (
     slug: "term-attempt-budget",
@@ -37,6 +37,6 @@
   (
     slug: "term-challenge-store",
     title: [Challenge store],
-    body: [A typed port whose operations atomically serialize issue, verification, recovery, and revocation, including time sampling and attempt accounting. A generic compare-and-set does not satisfy it.],
+    body: [A typed port whose operations atomically serialize issue, verification, and revocation, including time sampling and attempt accounting. A generic compare-and-set does not satisfy it.],
   ),
 )

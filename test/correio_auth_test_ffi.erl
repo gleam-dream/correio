@@ -1,8 +1,9 @@
 -module(correio_auth_test_ffi).
 -export([clock_sample/1, await_sample/1, stop_supervisor/1, await_restart/2]).
--export([erlang_format/1]).
+-export([erlang_format/1, term_holds/2]).
 -export([clock_new/1, clock_get/1, clock_set/2, increment/1, parallel/2]).
 erlang_format(Value) -> unicode:characters_to_binary(io_lib:format("~0p", [Value])).
+term_holds(Term, Text) -> binary:match(term_to_binary(Term), Text) =/= nomatch.
 clock_new(N) -> R = atomics:new(1, [{signed, true}]), atomics:put(R, 1, N), {R, self()}.
 clock_get({R, _}) -> atomics:get(R, 1).
 %% Reports each sample to the process that created the clock.

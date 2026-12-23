@@ -12,14 +12,12 @@ start(Name, State, Cleanup, Interval) ->
         {ok, Pid} -> {ok, Pid};
         {error, Reason} -> {error, {abnormal, Reason}}
     end.
-%% A name that no process holds is unavailable storage: the command was never
-%% delivered. Any other exit leaves the command's effect unknown.
+%% Any exit means the store gave no answer. It may have applied the command.
 call(Name, Function) ->
     try gen_server:call(Name, {apply, Function}, 5000) of
         Reply -> {ok, Reply}
     catch
-        exit:{noproc, _} -> {error, unavailable};
-        exit:_ -> {error, unknown}
+        exit:_ -> {error, unavailable}
     end.
 system_milliseconds() -> erlang:system_time(millisecond).
 %% An ordered set of {Time, Id} entries.

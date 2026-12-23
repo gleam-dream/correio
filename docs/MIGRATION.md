@@ -57,3 +57,63 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
     |> result.map(smtp.sender)
 }
 ```
+
+## 3. Verification takes an attempt
+
+Affects every caller of `passwordless.verify`, callers that handle unknown or failed outcomes, callers that read `issued.challenge`, and custom stores.
+
+**What changed.** The application makes an attempt first and passes it to `verify`. When the store gives no answer, `verify` returns `VerifyUnanswered` with that attempt, and the application verifies it again. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
+
+**Why.** A verification could consume the challenge and lose its reply. If the store was then unavailable during `recover_verify`, the answer was `VerifyFailed`, which read as "nothing was written", and the next `verify` refused the right answer as already used. `IssueUnknown` also held the login code, so printing it showed the code.
+
+**Before.**
+
+```gleam
+case passwordless.verify(auth, challenge.id(issued.challenge), email, answer) {
+  Ok(evidence) -> sign_in(evidence)
+  Error(passwordless.Refused(reason)) -> refuse(reason)
+  Error(passwordless.VerifyFailed(_)) -> ask_for_the_code_again()
+  Error(passwordless.VerifyUnknown(recovery)) -> keep(recovery)
+}
+```
+
+**After.**
+
+```gleam
+let attempt = passwordless.attempt(auth, issued.id, email, answer)
+case passwordless.verify(auth, attempt) {
+  Ok(evidence) -> sign_in(evidence)
+  Error(passwordless.Refused(reason)) -> refuse(reason)
+  Error(passwordless.VerifyUnanswered(attempt, _)) -> keep(attempt)
+}
+```
+
+- **Make one attempt for each submitted form.** Asking the same attempt again returns the answer recorded for it, so a successful attempt returns its evidence each time until retention ends. Start one session for each `challenge.verification_id`.
+- **Ask the kept attempt before you judge a new answer.** If it answers `WrongAnswer`, judge the new one. The `submit` function in the [memory example](../apps/passwordless_demo/src/usage/passwordless_memory.gleam) does this.
+- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
+- After an unanswered `issue` or `revoke`, call it again.
+- An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
+
+| 0.4                                                       | 0.5                                                              |
+| --------------------------------------------------------- | ---------------------------------------------------------------- |
+| `Issued(a)`, `issued.challenge`                           | `Issued`, `issued.id`, `issued.expires_at`                       |
+| `VerifyError(a)`, `IssueError(a)`, `RevokeError(a)`       | `VerifyError`, `IssueError`, `RevokeError`                       |
+| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(attempt, fault)`                               |
+| `IssueFailed(store.Capacity)`                             | `StoreFull`                                                      |
+| `IssueFailed(fault)`, `IssueUnknown(recovery)`            | `IssueUnanswered(fault)`                                         |
+| `InvalidIssue(challenge.InvalidDestination)`              | `InvalidDestination`                                             |
+| `RevokeFailed(fault)`, `RevokeUnknown(recovery)`          | `RevokeUnanswered(fault)`                                        |
+| `RevokeRefused(store.Consumed)`, `(store.Expired)`        | `RevokeRefused(store.AlreadyConsumed)`, `(store.AlreadyExpired)` |
+| `RevokeRefused(store.Missing)`, `(store.BindingMismatch)` | `RevokeRefused(store.NoSuchChallenge)`, `(store.OtherBinding)`   |
+| `RevokeRefused(store.Malformed)`                          | `RevokeRefused(store.NoSuchChallenge)`                           |
+
+`challenge.revoke` returns the same `store.RevokeRefusal`.
+
+**A custom store** changes in four places:
+
+- `store.Fault` is `Unavailable` or `IncompatibleData`. Return `Unavailable` where you returned `Unknown`.
+- `now` returns the milliseconds alone. `store.Instant` and the incarnation are gone.
+- `issue` returns `Ok(Ok(Nil))`, or `Ok(Error(store.Full))` when the store is full. It must never replace a stored identifier: answer `Error(store.IncompatibleData)`. `store.same_issue` is gone.
+- `revoke` returns `store.RevokeRefusal`, as `store.revoke_row` does. A challenge that is not stored is `NoSuchChallenge`.
+
+The documentation of `correio/passwordless/store` lists every rule that a store must keep.

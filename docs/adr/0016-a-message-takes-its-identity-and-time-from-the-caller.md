@@ -26,7 +26,7 @@ without them cannot be built.
   No adapter invents one. The Postmark adapter passes it in the request's
   `Headers`, which Postmark keeps.
 - An issued challenge (`passwordless.Issued`, field `issued_at`) carries the
-  store time at which it was issued, kept across issue recovery, so the challenge mail can
+  store time at which it was issued, so the challenge mail can
   take the challenge identifier as its identity and the issue time as its
   date.
 

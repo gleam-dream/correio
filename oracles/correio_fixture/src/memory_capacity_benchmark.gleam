@@ -7,7 +7,6 @@
 import correio/challenge
 import correio/passwordless
 import correio/passwordless/memory
-import correio/passwordless/store
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -146,7 +145,7 @@ fn issue(service: passwordless.Service(Int)) -> String {
     )
   {
     Ok(_) -> "issued"
-    Error(passwordless.IssueFailed(store.Capacity)) -> "refused"
+    Error(passwordless.StoreFull) -> "refused"
     Error(_) -> "error"
   }
 }
