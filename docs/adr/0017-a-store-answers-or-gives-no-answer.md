@@ -63,6 +63,17 @@ in ADR 0015 also that an issue reads the stored row back.
   `challenge.verification_id`.
 - The PostgreSQL table does not change.
 
+## Verification
+
+- `test/correio_passwordless_test.gleam` loses a reply, then makes the
+  store unavailable, and asks the same attempt until it answers. It submits an answer
+  over 128 bytes to a challenge with one try left. It searches a printed error,
+  and the whole term, for the answer.
+- `adapters/correio_postgres/test` drops the connection after PostgreSQL
+  committed, and asks again through a new one.
+- No test shows that an application keeps the attempt it got back, or starts one
+  session for each verification.
+
 ## Alternatives considered
 
 - Keeping "nothing was written" and returning the handle for every fault inside
