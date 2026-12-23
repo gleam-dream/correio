@@ -117,6 +117,78 @@ pub fn unknown_acknowledgement_recovers_original_receipt_after_expiry_test() {
   stop(runtime)
 }
 
+/// The first call consumes the challenge and its reply is lost. The store then
+/// answers nothing at all, which must not look like a definite failure.
+pub fn an_outage_during_recovery_keeps_the_way_to_ask_again_test() {
+  let assert Ok(runtime) = start(20)
+  let backing = runtime.store
+  let calls = clock_new(0)
+  let unreliable =
+    store.Store(..backing, verify: fn(command) {
+      case increment(calls) {
+        1 -> {
+          let _ = backing.verify(command)
+          Error(store.Unknown)
+        }
+        2 -> Error(store.Unavailable)
+        _ -> backing.verify(command)
+      }
+    })
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let service = auth.new(unreliable, rules)
+  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
+  let assert Error(auth.VerifyUnknown(recovery)) =
+    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
+  let assert Error(auth.VerifyUnknown(recovery)) = auth.recover_verify(recovery)
+  let assert Ok(evidence) = auth.recover_verify(recovery)
+  challenge.subject(evidence) |> should.equal(Account(7))
+  stop(runtime)
+}
+
+/// An application may log any error, or crash while it holds one.
+pub fn no_error_shows_the_login_code_test() {
+  let assert Ok(runtime) = start(2)
+  let sent = process.new_subject()
+  let silent =
+    store.Store(..runtime.store, issue: fn(command: store.Issue(Account)) {
+      process.send(sent, #(command.id, command.verifier))
+      Error(store.Unknown)
+    })
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let result =
+    auth.issue(auth.new(silent, rules), Account(7), email, auth.EmailCode(6))
+  let assert Ok(#(id, verifier)) = process.receive(sent, 0)
+  prints_answer(result, id, verifier) |> should.be_false
+  // The same search finds an answer that is there.
+  let assert Ok(issued) =
+    auth.issue(
+      auth.new(runtime.store, rules),
+      Account(7),
+      email,
+      auth.EmailCode(6),
+    )
+  let stored = challenge.to_stored(issued.challenge)
+  prints_answer(issued, stored.id, stored.verifier) |> should.be_true
+  stop(runtime)
+}
+
+/// Whether a run of six digits in the printed value is the answer that the
+/// verifier was made from.
+fn prints_answer(value: a, id: String, verifier: String) -> Bool {
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let text = string.inspect(value) <> erlang_format(value)
+  string.to_graphemes(text)
+  |> list.window(6)
+  |> list.map(string.concat)
+  |> list.unique
+  |> list.any(fn(candidate) {
+    case challenge.verify_command(rules, id, "command", email, candidate) {
+      Ok(command) -> command.verifier == verifier
+      Error(_) -> False
+    }
+  })
+}
+
 pub fn wrong_answer_recovery_does_not_spend_twice_test() {
   let assert Ok(runtime) = start(20)
   let backing = runtime.store
