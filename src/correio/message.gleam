@@ -25,12 +25,7 @@ pub type Disposition {
 }
 
 pub opaque type Attachment {
-  Attachment(
-    filename: String,
-    content_type: String,
-    bytes: BitArray,
-    disposition: Disposition,
-  )
+  Attachment(AttachmentView)
 }
 
 pub type AttachmentView {
@@ -321,23 +316,21 @@ pub fn attachment(
     && bit_array.bit_size(bytes) % 8 == 0
   {
     True ->
-      Ok(Attachment(
-        filename,
-        string.lowercase(content_type),
-        bytes,
-        disposition,
-      ))
+      Ok(
+        Attachment(AttachmentView(
+          filename,
+          string.lowercase(content_type),
+          bytes,
+          disposition,
+        )),
+      )
     False -> Error(InvalidAttachment)
   }
 }
 
 pub fn attachment_view(attachment: Attachment) -> AttachmentView {
-  AttachmentView(
-    attachment.filename,
-    attachment.content_type,
-    attachment.bytes,
-    attachment.disposition,
-  )
+  let Attachment(view) = attachment
+  view
 }
 
 pub fn attach(message: Message, attachment: Attachment) -> Message {
@@ -347,13 +340,14 @@ pub fn attach(message: Message, attachment: Attachment) -> Message {
 
 pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
   let v = view(message)
+  let attachments = list.map(v.attachments, attachment_view)
   let addresses =
     list.flatten([
       v.to,
       v.cc,
       v.bcc,
       [v.from, v.envelope_sender],
-      option_to_list(v.reply_to),
+      option.values([v.reply_to]),
     ])
   let names =
     list.map(addresses, fn(a) {
@@ -367,7 +361,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
       [v.subject, v.message_id],
       names,
       list.flat_map(v.headers, fn(h) { [h.0, h.1] }),
-      list.map(v.attachments, fn(a) { a.filename }),
+      list.map(attachments, fn(a) { a.filename }),
     ])
   let body_bytes = case v.body {
     Text(t) | Html(t) -> bit_array.byte_size(bit_array.from_string(t))
@@ -376,7 +370,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
       + bit_array.byte_size(bit_array.from_string(h))
   }
   let attachment_bytes =
-    list.fold(v.attachments, 0, fn(total, a) {
+    list.fold(attachments, 0, fn(total, a) {
       total + bit_array.byte_size(a.bytes)
     })
   let recipient_count =
@@ -395,7 +389,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
     + 8
     * metadata_bytes
     + 1000
-    * list.length(v.attachments)
+    * list.length(attachments)
     + 400
     * list.length(addresses)
     + 100
@@ -410,7 +404,7 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
         list.any(header_values, fn(h) {
           bit_array.byte_size(bit_array.from_string(h)) > limits.header_bytes
         }),
-        list.any(v.attachments, fn(a) {
+        list.any(attachments, fn(a) {
           bit_array.byte_size(a.bytes) > limits.attachment_bytes
         })
       {
@@ -418,13 +412,6 @@ pub fn validate(message: Message, limits: Limits) -> Result(Nil, MessageError) {
         _, True -> Error(AttachmentTooLarge)
         False, False -> Ok(Nil)
       }
-  }
-}
-
-fn option_to_list(value: Option(a)) -> List(a) {
-  case value {
-    Some(v) -> [v]
-    None -> []
   }
 }
 
