@@ -38,4 +38,4 @@ respond(S,close_after_request) -> gen_tcp:close(S);
 respond(S,stall) -> gen_tcp:recv(S,0,3000),gen_tcp:close(S).
 report({Pid,Ref,L}) ->
     receive {Ref,Head,Body} -> {Head,Body}
-    after 4000 -> gen_tcp:close(L),exit(Pid,kill),{<<>>,<<>>} end.
+    after 4000 -> gen_tcp:close(L),exit(Pid,kill),error(peer_timeout) end.

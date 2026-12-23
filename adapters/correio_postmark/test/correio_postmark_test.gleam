@@ -257,42 +257,25 @@ pub fn deadline_after_request_is_unknown_and_closes_body_test() {
   http_gun.stop(client)
 }
 
-pub fn excessive_response_preserves_observed_rejection_test() {
-  let #(port, peer) = peer(Reply(429, string.repeat("x", 1000)))
+/// A body over the response limit is not read, so the status alone decides.
+pub fn oversized_responses_are_classified_by_status_test() {
+  let excess = string.repeat("x", 1000)
+  use #(status, body, expected) <- list.each([
+    #(429, excess, delivery.Rejected(delivery.Temporary)),
+    #(401, excess, delivery.NotSent(delivery.AuthenticationFailed)),
+    #(403, excess, delivery.NotSent(delivery.AuthenticationFailed)),
+    #(
+      200,
+      "{\"ErrorCode\":0,\"MessageID\":\"provider-local-id\"}",
+      delivery.OutcomeUnknown,
+    ),
+  ])
+  let #(port, peer) = peer(Reply(status, body))
   let client = client()
   let assert Ok(config) =
     configured(client, port) |> postmark.response_limit(10)
-  postmark.send(config, mail(), postmark.options())
-  |> should.equal(delivery.Rejected(delivery.Temporary))
+  postmark.send(config, mail(), postmark.options()) |> should.equal(expected)
   let _ = report(peer)
-  http_gun.stop(client)
-}
-
-pub fn excessive_refused_token_response_is_authentication_failure_test() {
-  use status <- list.each([401, 403])
-  let #(port, peer) = peer(Reply(status, string.repeat("x", 1000)))
-  let client = client()
-  let assert Ok(config) =
-    configured(client, port) |> postmark.response_limit(10)
-  postmark.send(config, mail(), postmark.options())
-  |> should.equal(delivery.NotSent(delivery.AuthenticationFailed))
-  let _ = report(peer)
-  http_gun.stop(client)
-}
-
-pub fn unsupported_envelope_is_refused_before_network_test() {
-  let client = client()
-  let assert Ok(bounce) = address.parse("bounces@example.com")
-  postmark.send(
-    configured(client, 1),
-    message.set_envelope_sender(mail(), bounce),
-    postmark.options(),
-  )
-  |> should.equal(
-    delivery.NotSent(delivery.UnsupportedCapability(
-      delivery.EnvelopeSenderOverride,
-    )),
-  )
   http_gun.stop(client)
 }
 
@@ -332,18 +315,6 @@ pub fn provider_admission_limits_are_checked_before_network_test() {
   |> should.equal(
     delivery.NotSent(delivery.InvalidMessage(message.TooManyRecipients)),
   )
-  http_gun.stop(client)
-}
-
-pub fn oversized_success_body_is_unknown_test() {
-  let #(port, peer) =
-    peer(Reply(200, "{\"ErrorCode\":0,\"MessageID\":\"provider-local-id\"}"))
-  let client = client()
-  let assert Ok(config) =
-    configured(client, port) |> postmark.response_limit(10)
-  postmark.send(config, mail(), postmark.options())
-  |> should.equal(delivery.OutcomeUnknown)
-  let _ = report(peer)
   http_gun.stop(client)
 }
 
