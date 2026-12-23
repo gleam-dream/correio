@@ -53,11 +53,16 @@ import gleam/result
 import gleam/string
 
 /// A validated scope, purpose, signing key, and policy.
+///
+/// Printing a configuration, or a value that holds one, does not show the key.
+/// Code that inspects a function's captured values can still read it.
 pub opaque type Config {
   Config(
     scope: String,
     purpose: String,
-    key: BitArray,
+    /// Signs with the key. A field with the key itself would be printed by
+    /// every log line and crash report that shows a value holding this one.
+    sign: fn(List(String)) -> String,
     ttl_ms: Int,
     attempts: Int,
     retention_ms: Int,
@@ -129,7 +134,15 @@ pub fn new(
   {
     False, _ -> Error(InvalidBinding)
     _, False -> Error(WeakKey)
-    True, True -> Ok(Config(scope, purpose, key, 600_000, 5, 86_400_000))
+    True, True ->
+      Ok(Config(
+        scope:,
+        purpose:,
+        sign: keyed_verifier(key, _),
+        ttl_ms: 600_000,
+        attempts: 5,
+        retention_ms: 86_400_000,
+      ))
   }
 }
 
@@ -422,7 +435,7 @@ fn verifier(
   answer: String,
 ) -> String {
   // Stable verifier domain: package renaming must preserve outstanding answers.
-  keyed_verifier(config.key, [
+  config.sign([
     "ecarta-passwordless-v1",
     config.scope,
     config.purpose,
