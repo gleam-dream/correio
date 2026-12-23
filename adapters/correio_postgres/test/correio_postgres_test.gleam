@@ -32,7 +32,27 @@ fn connect() -> Pool {
   connect_to(database_url())
 }
 
+/// A pool connects after it starts, and waits a second or more after a failed
+/// try. A test that needs a database gets a pool whose connection is open, so
+/// its time limits measure the store and not the connection.
 fn connect_to(url: String) -> Pool {
+  let pool = start_pool(url)
+  wait_for_connection(pool.data, 100) |> should.be_true
+  pool
+}
+
+fn wait_for_connection(db: pog.Connection, remaining: Int) -> Bool {
+  case pog.query("select 1") |> pog.execute(db), remaining {
+    Ok(_), _ -> True
+    Error(_), 0 -> False
+    Error(_), _ -> {
+      process.sleep(100)
+      wait_for_connection(db, remaining - 1)
+    }
+  }
+}
+
+fn start_pool(url: String) -> Pool {
   let name = process.new_name("correio_pg_test")
   let assert Ok(config) = pog.url_config(name, url)
   let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
@@ -481,7 +501,7 @@ const absent = "0000000000000000000000000000000000000000000"
 
 fn unreachable() -> Pool {
   // Nothing listens on port 1, so the pool never holds a connection.
-  connect_to("postgres://app@127.0.0.1:1/app")
+  start_pool("postgres://app@127.0.0.1:1/app")
 }
 
 fn unmigrated() -> Pool {
