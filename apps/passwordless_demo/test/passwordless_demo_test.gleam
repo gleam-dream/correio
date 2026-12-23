@@ -62,7 +62,7 @@ fn start_losing_first_verify() -> Fixture {
     store.Store(..backing, verify: fn(command) {
       let reply = backing.verify(command)
       case increment(count) == 1 {
-        True -> Error(store.Unknown)
+        True -> Error(store.Uncertain)
         False -> reply
       }
     })

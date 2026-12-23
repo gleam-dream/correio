@@ -43,13 +43,13 @@ pub fn twenty_four_independent_commands_have_one_winner_test() {
 
 /// Runs every command, and loses the acknowledgement of the first one.
 fn lose_first(
-  run: fn(command) -> Result(reply, store.Fault),
-) -> fn(command) -> Result(reply, store.Fault) {
+  run: fn(command) -> Result(reply, store.WriteFault),
+) -> fn(command) -> Result(reply, store.WriteFault) {
   let calls = clock_new(0)
   fn(command) {
     let reply = run(command)
     case increment(calls) == 1 {
-      True -> Error(store.Unknown)
+      True -> Error(store.Uncertain)
       False -> reply
     }
   }
@@ -233,7 +233,7 @@ pub fn recovery_expires_without_cleanup_and_cannot_reinsert_after_cleanup_test()
   let unreliable =
     store.Store(..backing, issue: fn(command) {
       let _ = backing.issue(command)
-      Error(store.Unknown)
+      Error(store.Uncertain)
     })
   let assert Ok(rules) = challenge.new("app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 10, 5, 20)
@@ -444,6 +444,28 @@ pub fn store_failure_leaves_its_callers_running_test() {
     })
   // The command fails inside the store, and this process keeps running.
   runtime.store.now() |> should.equal(Error(store.Unavailable))
+  stop(runtime)
+}
+
+/// The first clock read of an issue belongs to `now` and the second to the
+/// insertion, so this store fails while it writes.
+pub fn store_failure_during_a_write_is_uncertain_test() {
+  let reads = clock_new(0)
+  let assert Ok(runtime) =
+    start_configured(10, fn(config) {
+      memory.with_clock(config, fn() {
+        assert increment(reads) != 2
+        1000
+      })
+    })
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Error(auth.IssueUnknown(_)) =
+    auth.issue(
+      auth.new(runtime.store, rules),
+      Account(1),
+      email,
+      auth.MagicLink,
+    )
   stop(runtime)
 }
 

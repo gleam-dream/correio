@@ -135,8 +135,8 @@ pub fn recover_issue(
         Ok(issued) -> Ok(Issued(issued, recovery.answer, recovery.issued_at))
         Error(_) -> Error(IssueFailed(store.IncompatibleData))
       }
-    Error(store.Unknown) -> Error(IssueUnknown(recovery))
-    Error(error) -> Error(IssueFailed(error))
+    Error(store.Uncertain) -> Error(IssueUnknown(recovery))
+    Error(store.Failed(fault)) -> Error(IssueFailed(fault))
   }
 }
 
@@ -171,8 +171,8 @@ pub fn recover_verify(
   case recovery.service.store.verify(recovery.command) {
     Ok(Ok(receipt)) -> Ok(challenge.verified(receipt))
     Ok(Error(reason)) -> Error(Refused(reason))
-    Error(store.Unknown) -> Error(VerifyUnknown(recovery))
-    Error(error) -> Error(VerifyFailed(error))
+    Error(store.Uncertain) -> Error(VerifyUnknown(recovery))
+    Error(store.Failed(fault)) -> Error(VerifyFailed(fault))
   }
 }
 
@@ -191,8 +191,8 @@ pub fn recover_revoke(
 ) -> Result(Nil, RevokeError(a)) {
   case recovery.service.store.revoke(recovery.command) {
     Ok(result) -> result |> result.map_error(RevokeRefused)
-    Error(store.Unknown) -> Error(RevokeUnknown(recovery))
-    Error(error) -> Error(RevokeFailed(error))
+    Error(store.Uncertain) -> Error(RevokeUnknown(recovery))
+    Error(store.Failed(fault)) -> Error(RevokeFailed(fault))
   }
 }
 
@@ -239,7 +239,6 @@ pub fn describe_revoke_error(error: RevokeError(a)) -> String {
 fn describe_fault(fault: store.Fault) -> String {
   case fault {
     store.Unavailable -> "challenge storage unavailable"
-    store.Unknown -> "challenge storage outcome unknown"
     store.Capacity -> "challenge storage capacity reached"
     store.IncompatibleData -> "incompatible challenge storage data"
     store.IssueExpired -> "challenge issuance expired"

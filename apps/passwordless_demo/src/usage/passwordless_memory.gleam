@@ -18,7 +18,7 @@ pub type AccountId {
 const demo_key = <<"0123456789abcdef0123456789abcdef":utf8>>
 
 /// Model a lost acknowledgement: the transition commits, but the first
-/// verification reports `Unknown` to the caller.
+/// verification reports `Uncertain` to the caller.
 fn losing_first_acknowledgement(
   inner: store.Store(a),
   lost: process.Subject(Nil),
@@ -26,7 +26,7 @@ fn losing_first_acknowledgement(
   store.Store(..inner, verify: fn(command) {
     let committed = inner.verify(command)
     case process.receive(lost, 0) {
-      Ok(Nil) -> Error(store.Unknown)
+      Ok(Nil) -> Error(store.Uncertain)
       Error(Nil) -> committed
     }
   })

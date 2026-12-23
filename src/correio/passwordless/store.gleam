@@ -1,6 +1,7 @@
 //// Trusted adapter protocol. Applications normally use passwordless.Service.
 //// Implementations must serialize each command, sample milliseconds since Unix
-//// epoch after acquiring serialization, and return Unknown for ambiguous writes.
+//// epoch after acquiring serialization, and return Uncertain for a write that
+//// may have happened without being acknowledged.
 ////
 //// An incarnation names one lifetime of a store's rows. A store whose rows do
 //// not survive a restart starts each lifetime with a new, unguessable
@@ -10,13 +11,22 @@
 
 import gleam/list
 
+/// A definite failure: the store wrote nothing.
 pub type Fault {
   Unavailable
-  Unknown
   Capacity
   IncompatibleData
   IssueExpired
   IdentityCollision
+}
+
+/// Why a command that writes failed. Only a write can be uncertain, so a read
+/// returns a `Fault`.
+pub type WriteFault {
+  /// The command wrote nothing.
+  Failed(Fault)
+  /// The command may have written, but its acknowledgement was lost.
+  Uncertain
 }
 
 pub type Refusal {
@@ -95,12 +105,12 @@ pub type Receipt(a) {
 pub type Store(a) {
   Store(
     now: fn() -> Result(Instant, Fault),
-    issue: fn(Issue(a)) -> Result(Row(a), Fault),
-    verify: fn(Verify) -> Result(Result(Receipt(a), Refusal), Fault),
-    revoke: fn(Revoke) -> Result(Result(Nil, Refusal), Fault),
+    issue: fn(Issue(a)) -> Result(Row(a), WriteFault),
+    verify: fn(Verify) -> Result(Result(Receipt(a), Refusal), WriteFault),
+    revoke: fn(Revoke) -> Result(Result(Nil, Refusal), WriteFault),
     /// Removes one batch of rows past retention, at most 1000, and returns how
     /// many it removed. Repeat until it returns 0 to remove them all.
-    cleanup: fn() -> Result(Int, Fault),
+    cleanup: fn() -> Result(Int, WriteFault),
   )
 }
 

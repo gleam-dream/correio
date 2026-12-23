@@ -5,6 +5,9 @@
 Status: accepted
 Date: 2026-11-25
 
+[ADR 0017](0017-only-a-write-can-be-uncertain.md) supersedes the statement below
+that a failed clock read ends `Unknown`, and names that outcome `Uncertain`.
+
 ## Decision
 
 The in-memory challenge store starts only as a child specification

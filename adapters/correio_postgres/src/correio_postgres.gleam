@@ -26,7 +26,8 @@ pub fn new(pool: process.Name(pog.Message), codec: Codec(a)) -> store.Store(a) {
 
 /// Query deadlines bound lock waits and exchanges. A statement that times out
 /// inside a transaction whose rollback the server acknowledged is
-/// `Unavailable`. A timeout that leaves a commit uncertain is `Unknown`.
+/// `Unavailable`. A timeout that leaves a commit unacknowledged is
+/// `Uncertain`.
 pub fn with_timeout(
   pool: process.Name(pog.Message),
   codec: Codec(a),
@@ -45,7 +46,7 @@ fn configured(
 ) -> store.Store(a) {
   store.Store(
     now: fn() {
-      protect(fn() {
+      protect(store.Unavailable, fn() {
         now(db, timeout)
         |> result.map(store.Instant(_, incarnation))
       })
@@ -62,7 +63,7 @@ fn configured(
       transition(db, codec, timeout, command.id, store.revoke_row, command)
     },
     cleanup: fn() {
-      protect(fn() {
+      protect(store.Uncertain, fn() {
         pog.query("with expired as (select id from ecarta_challenges
           where retain_until_ms <= " <> clock_ms <> "
           order by retain_until_ms limit 1000 for update skip locked)
@@ -85,7 +86,7 @@ fn transition(
   apply: fn(store.Row(a), command, Int) ->
     #(store.Row(a), Result(reply, store.Refusal)),
   command: command,
-) -> Result(Result(reply, store.Refusal), store.Fault) {
+) -> Result(Result(reply, store.Refusal), store.WriteFault) {
   use connection <- transaction(db, timeout)
   use found <- result.try(find_locked(connection, codec, id))
   case found {
@@ -100,11 +101,11 @@ fn transition(
 }
 
 /// Idempotent initial schema. Run explicitly during deployment, never per request.
-pub fn migrate(db: pog.Connection) -> Result(Nil, store.Fault) {
-  protect(fn() { migrate_schema(db) })
+pub fn migrate(db: pog.Connection) -> Result(Nil, store.WriteFault) {
+  protect(store.Uncertain, fn() { migrate_schema(db) })
 }
 
-fn migrate_schema(db: pog.Connection) -> Result(Nil, store.Fault) {
+fn migrate_schema(db: pog.Connection) -> Result(Nil, store.WriteFault) {
   use _ <- result.try(
     pog.query(
       "create table if not exists ecarta_challenges (
@@ -312,8 +313,8 @@ fn transaction(
   db: pog.Connection,
   timeout: Int,
   function: fn(pog.Connection) -> Result(a, store.Fault),
-) -> Result(a, store.Fault) {
-  protect(fn() {
+) -> Result(a, store.WriteFault) {
+  protect(store.Uncertain, fn() {
     case
       pog.transaction(db, fn(connection) {
         use _ <- result.try(
@@ -326,20 +327,20 @@ fn transaction(
       })
     {
       Ok(value) -> Ok(value)
-      Error(pog.TransactionRolledBack(error)) -> Error(error)
+      Error(pog.TransactionRolledBack(fault)) -> Error(store.Failed(fault))
       Error(pog.TransactionQueryError(pog.ConnectionUnavailable)) ->
-        Error(store.Unavailable)
-      Error(pog.TransactionQueryError(_)) -> Error(store.Unknown)
+        Error(store.Failed(store.Unavailable))
+      Error(pog.TransactionQueryError(_)) -> Error(store.Uncertain)
     }
   })
 }
 
 /// Fault of a statement that commits by itself. A lost reply leaves its
-/// effect unknown.
-fn write_fault(error: pog.QueryError) -> store.Fault {
+/// effect uncertain.
+fn write_fault(error: pog.QueryError) -> store.WriteFault {
   case error {
-    pog.QueryTimeout -> store.Unknown
-    _ -> refused(error)
+    pog.QueryTimeout -> store.Uncertain
+    _ -> store.Failed(refused(error))
   }
 }
 
@@ -366,4 +367,4 @@ fn refused(error: pog.QueryError) -> store.Fault {
 }
 
 @external(erlang, "correio_postgres_ffi", "protect")
-fn protect(function: fn() -> Result(a, store.Fault)) -> Result(a, store.Fault)
+fn protect(fault: fault, function: fn() -> Result(a, fault)) -> Result(a, fault)

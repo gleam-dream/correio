@@ -57,3 +57,41 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
     |> result.map(smtp.sender)
 }
 ```
+
+## 3. Only a write can be uncertain
+
+Affects code that names `store.Unknown`, matches the error of a store command directly, or implements a custom store, and code that matches the error of `correio_postgres.migrate`.
+
+**What changed.** `store.Unknown` is gone, and `store.Fault` names definite failures only. The store commands that write (`issue`, `verify`, `revoke`, `cleanup`) and `correio_postgres.migrate` fail with `store.WriteFault`: `Failed(Fault)` or `Uncertain`. `now` still fails with `Fault`.
+
+The service's own types keep their names. `IssueFailed`, `VerifyFailed`, and `RevokeFailed` still carry a `store.Fault`, and `IssueUnknown`, `VerifyUnknown`, and `RevokeUnknown` still carry the recovery handle.
+
+**Why.** A failed clock read made `passwordless.issue` return `IssueFailed(store.Unknown)`, although nothing had been written and a retry was safe. It returns `IssueFailed(store.Unavailable)` now. See [ADR 0017](https://github.com/gleam-dream/correio/blob/main/docs/adr/0017-only-a-write-can-be-uncertain.md).
+
+**Before.** A store that wraps another one, such as a test fake.
+
+```gleam
+store.Store(..inner, verify: fn(command) {
+  case inner.verify(command) {
+    Ok(_) -> Error(store.Unknown)
+    Error(_) -> Error(store.Unavailable)
+  }
+})
+```
+
+**After.**
+
+```gleam
+store.Store(..inner, verify: fn(command) {
+  case inner.verify(command) {
+    Ok(_) -> Error(store.Uncertain)
+    Error(_) -> Error(store.Failed(store.Unavailable))
+  }
+})
+```
+
+Delete any arm that matches `store.Unknown` inside `IssueFailed`, `VerifyFailed`, or `RevokeFailed`. No such value exists.
+
+## The adapters
+
+`correio_postgres` changes with this release (sections 1 and 3). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.

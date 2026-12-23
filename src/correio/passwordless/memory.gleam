@@ -103,8 +103,8 @@ pub fn with_cleanup_interval(config: Config(a), interval_ms: Int) -> Config(a) {
 /// built the configuration and stops only with its supervisor. A store that
 /// fails is restarted empty under the same name, and every `store.Store` built
 /// with `store` reaches the replacement. A command in progress when the store
-/// fails returns `Unknown`; a command sent while no store is registered
-/// returns `Unavailable`. The replacement starts a new incarnation, so an
+/// fails is `Uncertain`; a command sent while no store is registered, or a
+/// clock read that fails, is `Unavailable`. The replacement starts a new incarnation, so an
 /// issue recovery handle from before the restart is refused as `IssueExpired`
 /// and cannot insert its challenge again.
 pub fn supervised(config: Config(a)) -> ChildSpecification(store.Store(a)) {
@@ -142,6 +142,8 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
         let #(state, now) = observe(state)
         #(state, store.Instant(now, state.incarnation))
       })
+      // A clock read writes no challenge, so a lost reply is not uncertain.
+      |> result.replace_error(store.Unavailable)
     },
     issue: fn(command) {
       call(name, fn(state: State(a)) {
@@ -174,7 +176,7 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
             }
         }
       })
-      |> result.flatten
+      |> result.try(result.map_error(_, store.Failed))
     },
     verify: fn(command) {
       transition(name, command.id, store.verify_row, command)
@@ -194,7 +196,7 @@ fn transition(
   apply: fn(store.Row(a), command, Int) ->
     #(store.Row(a), Result(reply, store.Refusal)),
   command: command,
-) -> Result(Result(reply, store.Refusal), store.Fault) {
+) -> Result(Result(reply, store.Refusal), store.WriteFault) {
   call(name, fn(state: State(a)) {
     case dict.get(state.rows, id) {
       Error(_) -> #(state, Error(store.Missing))
@@ -296,7 +298,7 @@ fn start_process(
 fn call(
   name: Name(Message(a)),
   function: fn(State(a)) -> #(State(a), reply),
-) -> Result(reply, store.Fault)
+) -> Result(reply, store.WriteFault)
 
 @external(erlang, "correio_auth_memory_ffi", "system_milliseconds")
 fn system_milliseconds() -> Int

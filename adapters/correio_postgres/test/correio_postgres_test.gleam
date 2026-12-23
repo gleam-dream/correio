@@ -403,7 +403,8 @@ pub fn challenge_survives_pool_restart_and_stopped_pool_is_typed_test() {
     auth.issue(service(first), Account(9), email, auth.MagicLink)
   let backing = postgres.new(first.name, codec())
   stop_pool(first.pid)
-  backing.cleanup() |> should.be_error
+  backing.now() |> should.equal(Error(store.Unavailable))
+  backing.cleanup() |> should.equal(Error(store.Uncertain))
   postgres.migrate(first.data) |> should.be_error
   let restarted = connect()
   let assert Ok(evidence) =
@@ -440,9 +441,9 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
   let db = unreachable()
   let backing = postgres.new(db.name, codec())
   backing.verify(store.Verify(absent, absent, "test", "login", email, absent))
-  |> should.equal(Error(store.Unavailable))
+  |> should.equal(Error(store.Failed(store.Unavailable)))
   backing.revoke(store.Revoke(absent, "test", "login"))
-  |> should.equal(Error(store.Unavailable))
+  |> should.equal(Error(store.Failed(store.Unavailable)))
   backing.issue(store.Issue(
     absent,
     Account(1),
@@ -455,8 +456,8 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
     5,
     "postgresql",
   ))
-  |> should.equal(Error(store.Unavailable))
-  backing.cleanup() |> should.equal(Error(store.Unavailable))
+  |> should.equal(Error(store.Failed(store.Unavailable)))
+  backing.cleanup() |> should.equal(Error(store.Failed(store.Unavailable)))
   auth.revoke(service(db), absent)
   |> should.equal(Error(auth.RevokeFailed(store.Unavailable)))
   stop_pool(db.pid)
@@ -469,7 +470,7 @@ pub fn missing_schema_is_a_definite_fault_test() {
   |> should.equal(Error(auth.IssueFailed(store.IncompatibleData)))
   auth.revoke(service(db), absent)
   |> should.equal(Error(auth.RevokeFailed(store.IncompatibleData)))
-  backing.cleanup() |> should.equal(Error(store.IncompatibleData))
+  backing.cleanup() |> should.equal(Error(store.Failed(store.IncompatibleData)))
   // The rolled-back transaction left the connection usable.
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let assert Ok(_) = auth.issue(service(db), Account(1), email, auth.MagicLink)
