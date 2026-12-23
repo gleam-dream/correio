@@ -7,17 +7,7 @@ import gleeunit/should
 import mail/fixture
 
 fn mail(subject: String) -> message.Message {
-  let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      subject,
-      message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
-  mail
+  fixture.mail(subject, message.Text("body"))
 }
 
 pub fn checkpoint_excludes_old_mail_and_survives_clear_test() {

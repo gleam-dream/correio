@@ -38,8 +38,8 @@ fn mailbox(email: String, name: String) -> address.Address {
 }
 
 pub fn ascii_message_is_readable_on_the_wire_test() {
-  let assert Ok(mail) =
-    message.new(
+  let mail =
+    fixture.between(
       mailbox("sender@example.com", "Example Accounts"),
       mailbox("reader@example.com", "Doe, Jane"),
       "Sign in to Example",
@@ -47,8 +47,6 @@ pub fn ascii_message_is_readable_on_the_wire_test() {
         "Use this link:\nhttps://example.test/login?token=abc",
         "<p><a href=\"https://example.test/login?token=abc\">Sign in</a></p>",
       ),
-      id: fixture.id(),
-      at: fixture.at(),
     )
   let #(text, fields) = rendered(mail)
   string.contains(text, "Subject: Sign in to Example\r\n") |> should.be_true
@@ -80,8 +78,8 @@ pub fn non_ascii_text_round_trips_in_every_field_test() {
       <<"conteúdo\n":utf8>>,
       message.AttachmentFile,
     )
-  let assert Ok(mail) =
-    message.new(
+  let mail =
+    fixture.between(
       mailbox("sender@example.com", "José Ünïcode"),
       mailbox("reader@example.com", "世界"),
       "Olá, 世界 ✓",
@@ -89,8 +87,6 @@ pub fn non_ascii_text_round_trips_in_every_field_test() {
         "Olá, tudo bem?\nAté já.",
         "<p>こんにちは世界、これは日本語の本文です。</p>",
       ),
-      id: fixture.id(),
-      at: fixture.at(),
     )
   let mail =
     mail
@@ -117,14 +113,12 @@ pub fn non_ascii_text_round_trips_in_every_field_test() {
 
 pub fn ascii_that_resembles_syntax_stays_data_test() {
   let hostile = "Eve\" <eve@example.net>, \"x\\"
-  let assert Ok(mail) =
-    message.new(
+  let mail =
+    fixture.between(
       mailbox("sender@example.com", hostile),
       mailbox("reader@example.com", "=?UTF-8?B?QmNjOiB4?="),
       "=?UTF-8?B?QmNjOiB4QGV4YW1wbGUuY29t?=",
       message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
     )
   let mail =
     mail
@@ -150,16 +144,13 @@ pub fn ascii_that_resembles_syntax_stays_data_test() {
 
 pub fn line_breaks_are_refused_in_every_header_field_test() {
   let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      "Subject",
-      message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
-  ["\r\nBcc: x@example.com", "\nBcc: x@example.com", "\rBcc: x@example.com"]
+  let mail = fixture.mail("Subject", message.Text("body"))
+  [
+    "\r\nBcc: x@example.com",
+    "\nBcc: x@example.com",
+    "\rBcc: x@example.com",
+    "\n",
+  ]
   |> list.each(fn(injection) {
     address.parse("a@example.com" <> injection) |> should.be_error
     address.named(a, "Name" <> injection) |> should.be_error
@@ -199,19 +190,10 @@ pub fn line_breaks_are_refused_in_every_header_field_test() {
 }
 
 pub fn body_text_cannot_add_headers_or_parts_test() {
-  let assert Ok(a) = address.parse("a@example.com")
   let text =
     "Hello\r\nBcc: x@example.com\r\n\r\n--boundary\r\nContent-Type: text/html\r\n\r\n.\r\nFrom the team\r\ntrailing space \r\n=?UTF-8?B?eA==?="
   let html = "<p>lone\rcarriage return</p>"
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      "Subject",
-      message.Alternative(text, html),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
+  let mail = fixture.mail("Subject", message.Alternative(text, html))
   let #(_, fields) = rendered(mail)
   field(fields, "header-names")
   |> should.equal("content-type,date,from,message-id,mime-version,subject,to")
@@ -225,19 +207,27 @@ pub fn body_text_cannot_add_headers_or_parts_test() {
   list.key_find(fields, "part.2.type") |> should.be_error
 }
 
+pub fn binary_attachment_and_text_decode_independently_test() {
+  let bytes = <<0, 255, 128, 13, 10>>
+  let assert Ok(file) =
+    message.attachment(
+      "binary.dat",
+      "application/octet-stream",
+      bytes,
+      message.AttachmentFile,
+    )
+  let #(_, fields) =
+    rendered(message.attach(text_message("hello\nworld"), file))
+  field(fields, "type") |> should.equal("multipart/mixed")
+  field(fields, "part.0.body") |> should.equal("hello\r\nworld")
+  field(fields, "part.1.filename") |> should.equal("binary.dat")
+  list.key_find(fields, "part.1.body") |> should.equal(Ok(bytes))
+}
+
 pub fn long_values_fold_within_line_limits_test() {
-  let assert Ok(a) = address.parse("a@example.com")
   let subject = string.repeat("word ", 80) <> "end"
   let line = string.repeat("x", 2000)
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      subject,
-      message.Text(line),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
+  let mail = fixture.mail(subject, message.Text(line))
   let #(text, fields) = rendered(mail)
   string.contains(text, "Subject: word word") |> should.be_true
   field(fields, "subject") |> should.equal(subject)
@@ -245,57 +235,23 @@ pub fn long_values_fold_within_line_limits_test() {
   field(fields, "part.0.body") |> should.equal(line)
   // A subject with no space to fold at is emitted as encoded words.
   let unbroken = string.repeat("x", 950)
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      unbroken,
-      message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
+  let mail = fixture.mail(unbroken, message.Text("body"))
   let #(_, fields) = rendered(mail)
   field(fields, "subject") |> should.equal(unbroken)
   // A run of spaces counts toward the line it starts, so a long run is
   // emitted as encoded words too.
   let spaced = "a" <> string.repeat(" ", 1000) <> "b"
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      spaced,
-      message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
+  let mail = fixture.mail(spaced, message.Text("body"))
   let #(_, fields) = rendered(mail)
   field(fields, "subject") |> should.equal(spaced)
   let padded = "  two leading and one trailing space "
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      padded,
-      message.Text("body"),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
+  let mail = fixture.mail(padded, message.Text("body"))
   let #(_, fields) = rendered(mail)
   field(fields, "subject") |> should.equal(padded)
 }
 
 fn text_message(body: String) -> message.Message {
-  let assert Ok(a) = address.parse("a@example.com")
-  let assert Ok(mail) =
-    message.new(
-      a,
-      a,
-      "Subject",
-      message.Text(body),
-      id: fixture.id(),
-      at: fixture.at(),
-    )
-  mail
+  fixture.mail("Subject", message.Text(body))
 }
 
 /// Each case is the text body, the transfer encoding the renderer must choose
