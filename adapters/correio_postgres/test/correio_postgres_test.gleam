@@ -29,10 +29,42 @@ type Pool {
 }
 
 fn connect() -> Pool {
+  connect_to(database_url())
+}
+
+fn connect_to(url: String) -> Pool {
   let name = process.new_name("correio_pg_test")
-  let assert Ok(config) = pog.url_config(name, database_url())
+  let assert Ok(config) = pog.url_config(name, url)
   let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
   Pool(started.pid, started.data, name)
+}
+
+/// Holds the challenge's row lock in another process until `release` is sent.
+/// `completed` receives once that transaction has ended.
+type RowLock {
+  RowLock(release: process.Subject(Nil), completed: process.Subject(Nil))
+}
+
+fn lock_row(locker: Pool, id: String) -> RowLock {
+  let locked = process.new_subject()
+  let completed = process.new_subject()
+  let _ =
+    process.spawn(fn() {
+      let release = process.new_subject()
+      let assert Ok(Nil) =
+        pog.transaction(locker.data, fn(connection) {
+          let assert Ok(_) =
+            pog.query("select id from ecarta_challenges where id=$1 for update")
+            |> pog.parameter(pog.text(id))
+            |> pog.execute(connection)
+          process.send(locked, release)
+          let assert Ok(Nil) = process.receive(release, 10_000)
+          Ok(Nil)
+        })
+      process.send(completed, Nil)
+    })
+  let assert Ok(release) = process.receive(locked, 5000)
+  RowLock(release, completed)
 }
 
 fn codec() -> postgres.Codec(Account) {
@@ -128,7 +160,7 @@ pub fn database_twenty_four_real_connections_have_one_winner_test() {
   stop_pool(admin.pid)
 }
 
-pub fn database_wrong_attempt_race_and_recovery_test() {
+pub fn database_wrong_attempt_race_test() {
   let admin = connect()
   postgres.migrate(admin.data) |> should.equal(Ok(Nil))
   let svc = service_with_policy(admin, 10_000, 5, 20_000)
@@ -153,24 +185,6 @@ pub fn database_wrong_attempt_race_and_recovery_test() {
   |> should.equal(7)
   auth.verify(svc, challenge.id(issued.challenge), email, issued.answer)
   |> should.equal(Error(auth.Refused(store.Exhausted)))
-  let backing = postgres.new(admin.name, codec())
-  let loss = counter()
-  let ambiguous =
-    store.Store(..backing, verify: fn(command) {
-      let reply = backing.verify(command)
-      case increment(loss) == 1 {
-        True -> Error(store.Unknown)
-        False -> reply
-      }
-    })
-  let svc = auth.new(ambiguous, config())
-  let assert Ok(fresh) = auth.issue(svc, Account(8), email, auth.MagicLink)
-  let assert Error(auth.VerifyUnknown(recovery)) =
-    auth.verify(svc, challenge.id(fresh.challenge), email, fresh.answer)
-  let assert Ok(evidence) = auth.recover_verify(recovery)
-  let assert Ok(repeated) = auth.recover_verify(recovery)
-  challenge.authenticated_at(repeated)
-  |> should.equal(challenge.authenticated_at(evidence))
   list.each(pools, fn(pool) { stop_pool(pool.pid) })
   stop_pool(admin.pid)
 }
@@ -182,24 +196,7 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
   postgres.migrate(admin.data) |> should.equal(Ok(Nil))
   let svc = service_with_policy(admin, 1000, 5, 20_000)
   let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
-  let locked = process.new_subject()
-  let completed = process.new_subject()
-  let _ =
-    process.spawn(fn() {
-      let release = process.new_subject()
-      let assert Ok(Nil) =
-        pog.transaction(locker.data, fn(connection) {
-          let assert Ok(_) =
-            pog.query("select id from ecarta_challenges where id=$1 for update")
-            |> pog.parameter(pog.text(challenge.id(issued.challenge)))
-            |> pog.execute(connection)
-          process.send(locked, release)
-          let assert Ok(Nil) = process.receive(release, 5000)
-          Ok(Nil)
-        })
-      process.send(completed, Nil)
-    })
-  let assert Ok(release) = process.receive(locked, 5000)
+  let lock = lock_row(locker, challenge.id(issued.challenge))
   let reply = process.new_subject()
   let _ =
     process.spawn(fn() {
@@ -220,10 +217,10 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
     )
     |> pog.parameter(pog.int(challenge.expires_at(issued.challenge)))
     |> pog.execute(admin.data)
-  process.send(release, Nil)
+  process.send(lock.release, Nil)
   let assert Ok(outcome) = process.receive(reply, 5000)
   outcome |> should.equal(Error(auth.Refused(store.Expired)))
-  process.receive(completed, 5000) |> should.equal(Ok(Nil))
+  process.receive(lock.completed, 5000) |> should.equal(Ok(Nil))
   stop_pool(verifier.pid)
   stop_pool(locker.pid)
   stop_pool(admin.pid)
@@ -239,24 +236,7 @@ pub fn database_row_lock_wait_is_bounded_by_the_timeout_test() {
   postgres.migrate(admin.data) |> should.equal(Ok(Nil))
   let assert Ok(issued) =
     auth.issue(service(admin), Account(7), email, auth.MagicLink)
-  let locked = process.new_subject()
-  let completed = process.new_subject()
-  let _ =
-    process.spawn(fn() {
-      let release = process.new_subject()
-      let assert Ok(Nil) =
-        pog.transaction(locker.data, fn(connection) {
-          let assert Ok(_) =
-            pog.query("select id from ecarta_challenges where id=$1 for update")
-            |> pog.parameter(pog.text(challenge.id(issued.challenge)))
-            |> pog.execute(connection)
-          process.send(locked, release)
-          let assert Ok(Nil) = process.receive(release, 10_000)
-          Ok(Nil)
-        })
-      process.send(completed, Nil)
-    })
-  let assert Ok(release) = process.receive(locked, 5000)
+  let lock = lock_row(locker, challenge.id(issued.challenge))
   let assert Ok(bounded) = postgres.with_timeout(verifier.name, codec(), 200)
   let bounded = auth.new(bounded, config())
   let reply = process.new_subject()
@@ -274,9 +254,9 @@ pub fn database_row_lock_wait_is_bounded_by_the_timeout_test() {
     })
   // The lock is held for up to ten seconds; the reply must come well before.
   let outcome = process.receive(reply, 2000)
-  process.send(release, Nil)
+  process.send(lock.release, Nil)
   outcome |> should.equal(Ok(Error(auth.VerifyFailed(store.Unavailable))))
-  process.receive(completed, 5000) |> should.equal(Ok(Nil))
+  process.receive(lock.completed, 5000) |> should.equal(Ok(Nil))
   // The challenge was not consumed by the cancelled verification.
   let assert Ok(_) =
     auth.verify(
@@ -327,8 +307,6 @@ pub fn database_codec_mismatch_and_cleanup_test() {
   stop_pool(db.pid)
 }
 
-pub type Counter
-
 @external(erlang, "correio_postgres_test_ffi", "database_url")
 fn database_url() -> String
 
@@ -338,18 +316,9 @@ fn stop_pool(pid: process.Pid) -> Nil
 @external(erlang, "correio_postgres_test_ffi", "parallel")
 fn parallel(inputs: List(a), function: fn(a) -> b) -> List(b)
 
-@external(erlang, "correio_postgres_test_ffi", "counter")
-fn counter() -> Counter
-
-@external(erlang, "correio_postgres_test_ffi", "increment")
-fn increment(counter: Counter) -> Int
-
 pub fn committed_verification_recovers_after_wire_acknowledgement_loss_test() {
   let proxy = proxy_start()
-  let name = process.new_name("correio_fault_peer")
-  let assert Ok(config) = pog.url_config(name, proxy_url(proxy))
-  let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
-  let db = Pool(started.pid, started.data, name)
+  let db = connect_to(proxy_url(proxy))
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let svc = service(db)
   let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
@@ -432,10 +401,7 @@ const absent = "0000000000000000000000000000000000000000000"
 
 fn unreachable() -> Pool {
   // Nothing listens on port 1, so the pool never holds a connection.
-  let name = process.new_name("correio_pg_unreachable")
-  let assert Ok(config) = pog.url_config(name, "postgres://app@127.0.0.1:1/app")
-  let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
-  Pool(started.pid, started.data, name)
+  connect_to("postgres://app@127.0.0.1:1/app")
 }
 
 fn unmigrated() -> Pool {
@@ -446,15 +412,8 @@ fn unmigrated() -> Pool {
   let assert Ok(_) =
     pog.query("create database correio_unmigrated") |> pog.execute(admin.data)
   stop_pool(admin.pid)
-  let name = process.new_name("correio_pg_unmigrated")
-  let assert Ok(config) =
-    pog.url_config(
-      name,
-      // The disposable cluster's URL ends in its database name, "app".
-      string.drop_end(database_url(), 3) <> "correio_unmigrated",
-    )
-  let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
-  Pool(started.pid, started.data, name)
+  // The disposable cluster's URL ends in its database name, "app".
+  connect_to(string.drop_end(database_url(), 3) <> "correio_unmigrated")
 }
 
 pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
