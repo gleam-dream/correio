@@ -4,7 +4,9 @@
 import correio/delivery
 import correio/message.{type Message}
 import correio/mime
+import gleam/list
 import gleam/option.{None}
+import gleam/result
 
 pub opaque type Capture {
   Capture(Handle)
@@ -62,8 +64,8 @@ pub fn sender(capture: Capture) -> delivery.Sender {
 }
 
 pub fn messages(capture: Capture) -> Result(List(Message), Error) {
-  let Capture(handle) = capture
-  read(handle)
+  entries(capture)
+  |> result.map(list.map(_, fn(entry) { entry.message }))
 }
 
 /// Return retained entries in delivery order. Identifiers never repeat after clear.
@@ -109,9 +111,6 @@ fn start_runtime(capacity: Int) -> Handle
 
 @external(erlang, "correio_capture_ffi", "record")
 fn record(handle: Handle, message: Message) -> RecordResult
-
-@external(erlang, "correio_capture_ffi", "read")
-fn read(handle: Handle) -> Result(List(Message), Error)
 
 @external(erlang, "correio_capture_ffi", "clear")
 fn clear_runtime(handle: Handle) -> Result(Nil, Error)

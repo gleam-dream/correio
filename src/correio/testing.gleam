@@ -4,8 +4,11 @@
 import correio/address.{type Address}
 import correio/capture.{type Checkpoint}
 import correio/message.{type Message}
+import gleam/erlang/process
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
 
 pub type Error {
   InvalidTimeout
@@ -40,7 +43,12 @@ pub fn await(
 ) -> Result(Message, Error) {
   case timeout_ms {
     duration if duration < 0 || duration > 60_000 -> Error(InvalidTimeout)
-    0 -> inspect(checkpoint, matching, 1000)
+    0 ->
+      case inspect(checkpoint, matching, 1000) {
+        Ok(Some(message)) -> Ok(message)
+        Ok(None) -> Error(TimedOut)
+        Error(error) -> Error(CaptureFailed(error))
+      }
     duration -> poll(checkpoint, matching, now_ms() + duration)
   }
 }
@@ -49,15 +57,11 @@ fn inspect(
   checkpoint: Checkpoint,
   matching: fn(Message) -> Bool,
   timeout_ms: Int,
-) -> Result(Message, Error) {
-  case read_since(checkpoint, timeout_ms) {
-    Error(error) -> Error(CaptureFailed(error))
-    Ok(messages) ->
-      case list.find(messages, matching) {
-        Ok(message) -> Ok(message)
-        Error(Nil) -> Error(TimedOut)
-      }
-  }
+) -> Result(Option(Message), capture.Error) {
+  read_since(checkpoint, timeout_ms)
+  |> result.map(fn(messages) {
+    list.find(messages, matching) |> option.from_result
+  })
 }
 
 fn poll(
@@ -68,28 +72,20 @@ fn poll(
   let remaining = deadline - now_ms()
   case remaining <= 0 {
     True -> Error(TimedOut)
-    False -> {
+    False ->
       case inspect(checkpoint, matching, int.min(remaining, 1000)) {
-        Ok(message) -> Ok(message)
-        Error(CaptureFailed(capture.DeadlineExceeded)) ->
+        Ok(Some(message)) -> Ok(message)
+        Ok(None) -> {
+          process.sleep(int.clamp(deadline - now_ms(), 0, 10))
+          poll(checkpoint, matching, deadline)
+        }
+        Error(capture.DeadlineExceeded) ->
           case now_ms() >= deadline {
             True -> Error(TimedOut)
             False -> Error(CaptureFailed(capture.DeadlineExceeded))
           }
-        Error(CaptureFailed(error)) -> Error(CaptureFailed(error))
-        Error(InvalidTimeout) -> Error(InvalidTimeout)
-        Error(TimedOut) -> {
-          let remaining = deadline - now_ms()
-          case remaining <= 0 {
-            True -> Error(TimedOut)
-            False -> {
-              sleep(int.min(remaining, 10))
-              poll(checkpoint, matching, deadline)
-            }
-          }
-        }
+        Error(error) -> Error(CaptureFailed(error))
       }
-    }
   }
 }
 
@@ -101,6 +97,3 @@ fn read_since(
 
 @external(erlang, "correio_capture_ffi", "now_ms")
 fn now_ms() -> Int
-
-@external(erlang, "correio_capture_ffi", "sleep")
-fn sleep(milliseconds: Int) -> Nil
