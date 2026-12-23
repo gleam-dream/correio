@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 gleam test
+scripts/check-smtp-transport
 (
   cd adapters/correio_postgres
   ../../scripts/with-postgres.sh gleam test
