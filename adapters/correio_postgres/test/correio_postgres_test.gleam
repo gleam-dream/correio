@@ -1,6 +1,7 @@
 import correio/challenge
 import correio/passwordless as auth
 import correio/passwordless/store
+import correio/passwordless/store_contract
 import correio_postgres as postgres
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -622,4 +623,17 @@ pub fn a_subject_the_codec_changes_is_not_stored_test() {
   |> auth.issue("Person", email, auth.MagicLink)
   |> should.equal(Error(auth.IssueUnanswered(store.IncompatibleData)))
   stop_pool(db.pid)
+}
+
+pub fn the_store_keeps_every_rule_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  store_contract.broken_rules(postgres.new(db.name, codec()), Account(7))
+  |> should.equal([])
+  stop_pool(db.pid)
+  store_contract.answers_without_storage(
+    postgres.new(db.name, codec()),
+    Account(7),
+  )
+  |> should.equal([])
 }

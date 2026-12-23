@@ -42,6 +42,7 @@
       [correio/challenge], [Challenge rules as pure functions over a value: configuration, challenge, evidence, and generation], [The caller: storage, clock, and identifiers],
       [correio/passwordless], [The store-backed layer over the pure rules: generation of each challenge and attempt, and store faults], [Injected semantic store],
       [correio/passwordless/store], [The challenge store port and its operation values], [Adapter authors],
+      [correio/passwordless/store_contract], [A check that names the rules a store breaks, run against the store's real storage], [Tests of a store],
       [correio/passwordless/memory], [Bounded local serialized rows], [Child of the application's supervisor],
       [adapters/correio_postgres], [Durable atomic transitions and cleanup], [Caller-owned named Pog pool],
     ))

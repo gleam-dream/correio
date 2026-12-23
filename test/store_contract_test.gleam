@@ -1,0 +1,194 @@
+import correio/passwordless/memory
+import correio/passwordless/store
+import correio/passwordless/store_contract as contract
+import gleam/dict.{type Dict}
+import gleam/erlang/process
+import gleam/list
+import gleam/otp/actor
+import gleam/otp/static_supervisor as supervisor
+import gleam/result
+
+pub fn the_memory_store_keeps_every_rule_test() {
+  let name = process.new_name("contract")
+  assert contract.answers_without_storage(memory.store(name), "7") == []
+  let assert Ok(config) = memory.new(name, 11)
+  let assert Ok(_) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(memory.supervised(config))
+    |> supervisor.start
+  assert contract.broken_rules(memory.store(name), "7") == []
+}
+
+type Flaw {
+  Sound
+  AnswersBeforeSaving
+  ReadsAndSavesApart
+  Overwrites
+  ForgetsCommands
+  ReturnsAnotherReceipt
+  LosesGuesses
+  JudgesInSeconds
+  JudgesWithoutTime
+  RevokesInSeconds
+}
+
+pub fn the_check_finds_each_broken_rule_test() {
+  assert contract.broken_rules(custom(Sound), "7") == []
+  use #(flaw, rule) <- list.each([
+    #(AnswersBeforeSaving, contract.SavesBeforeItAnswers),
+    #(ReadsAndSavesApart, contract.SerializesCommands),
+    #(Overwrites, contract.NeverReplacesAnIdentifier),
+    #(ForgetsCommands, contract.KeepsCommandIdentities),
+    #(ReturnsAnotherReceipt, contract.ReturnsTheRightReceipt),
+  ])
+  assert list.contains(contract.broken_rules(custom(flaw), "7"), rule)
+}
+
+/// Each of these keeps every other rule, so only its own rule finds it.
+pub fn the_check_finds_wrong_time_and_lost_guesses_test() {
+  use #(flaw, rule) <- list.each([
+    #(LosesGuesses, contract.LimitsGuessesAtOnce),
+    #(JudgesInSeconds, contract.RefusesAfterExpiry),
+    #(JudgesWithoutTime, contract.RefusesAfterExpiry),
+    #(RevokesInSeconds, contract.RefusesAfterExpiry),
+  ])
+  assert contract.broken_rules(custom(flaw), "7") == [rule]
+}
+
+pub fn the_check_finds_a_hidden_fault_test() {
+  let hiding =
+    store.Store(
+      now: fn() { Error(store.Unavailable) },
+      issue: fn(_) { Error(store.Unavailable) },
+      verify: fn(_) { Ok(Error(store.Missing)) },
+      revoke: fn(_) { Ok(Error(store.NoSuchChallenge)) },
+      cleanup: fn() { Error(store.Unavailable) },
+    )
+  assert contract.answers_without_storage(hiding, "7")
+    == [contract.Verify, contract.Revoke]
+}
+
+type Rows =
+  Dict(String, store.Row(String))
+
+/// A small custom store, sound or with one flaw.
+fn custom(flaw: Flaw) -> store.Store(String) {
+  let assert Ok(started) =
+    actor.new(dict.new())
+    |> actor.on_message(fn(rows, run: fn(Rows) -> Rows) {
+      actor.continue(run(rows))
+    })
+    |> actor.start
+  let run = fn(change: fn(Rows) -> #(Rows, reply)) -> reply {
+    process.call(started.data, 5000, fn(reply) {
+      fn(rows) {
+        let #(rows, answer) = change(rows)
+        process.send(reply, answer)
+        rows
+      }
+    })
+  }
+  let judge = fn(command: store.Verify, row) {
+    let time = case flaw {
+      JudgesInSeconds -> now() / 1000
+      JudgesWithoutTime -> 0
+      _ -> now()
+    }
+    let #(next, reply) = store.verify_row(row, command, time)
+    case flaw {
+      ForgetsCommands -> #(forget(next), reply)
+      ReturnsAnotherReceipt -> #(
+        next,
+        result.map(reply, fn(receipt) {
+          store.Receipt(..receipt, row: store.Row(..receipt.row, id: "other"))
+        }),
+      )
+      _ -> #(next, reply)
+    }
+  }
+  store.Store(
+    now: fn() { Ok(now()) },
+    issue: fn(command) {
+      run(fn(rows) {
+        case dict.has_key(rows, command.id) && flaw != Overwrites {
+          True -> #(rows, Error(store.IncompatibleData))
+          False -> #(
+            dict.insert(rows, command.id, store.issued(command)),
+            Ok(Ok(Nil)),
+          )
+        }
+      })
+    },
+    verify: fn(command) {
+      case flaw {
+        // Consumes with one conditional write, and counts guesses apart.
+        LosesGuesses -> {
+          let #(row, reply) =
+            run(fn(rows) {
+              let assert Ok(row) = dict.get(rows, command.id)
+              let #(next, reply) = judge(command, row)
+              case next.status {
+                store.Spent(_, _) -> #(
+                  dict.insert(rows, command.id, next),
+                  #(next, reply),
+                )
+                _ -> #(rows, #(next, reply))
+              }
+            })
+          case row.status {
+            store.Spent(_, _) -> Nil
+            _ -> {
+              process.sleep(20)
+              run(fn(rows) { #(dict.insert(rows, command.id, row), Nil) })
+            }
+          }
+          Ok(reply)
+        }
+        ReadsAndSavesApart -> {
+          let assert Ok(row) =
+            run(fn(rows) { #(rows, dict.get(rows, command.id)) })
+          process.sleep(20)
+          let #(next, reply) = judge(command, row)
+          run(fn(rows) { #(dict.insert(rows, command.id, next), Nil) })
+          Ok(reply)
+        }
+        _ ->
+          run(fn(rows) {
+            let assert Ok(row) = dict.get(rows, command.id)
+            let #(next, reply) = judge(command, row)
+            case flaw {
+              AnswersBeforeSaving -> #(rows, Ok(reply))
+              _ -> #(dict.insert(rows, command.id, next), Ok(reply))
+            }
+          })
+      }
+    },
+    revoke: fn(command) {
+      run(fn(rows) {
+        let assert Ok(row) = dict.get(rows, command.id)
+        let time = case flaw {
+          RevokesInSeconds -> now() / 1000
+          _ -> now()
+        }
+        let #(next, reply) = store.revoke_row(row, command, time)
+        #(dict.insert(rows, command.id, next), Ok(reply))
+      })
+    },
+    cleanup: fn() { Ok(0) },
+  )
+}
+
+fn forget(row: store.Row(a)) -> store.Row(a) {
+  let status = case row.status {
+    store.Spent(_, at) -> store.Spent("forgotten", at)
+    status -> status
+  }
+  store.Row(
+    ..row,
+    status:,
+    failed_commands: list.map(row.failed_commands, fn(_) { "forgotten" }),
+  )
+}
+
+@external(erlang, "correio_auth_memory_ffi", "system_milliseconds")
+fn now() -> Int

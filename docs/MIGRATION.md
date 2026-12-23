@@ -116,4 +116,4 @@ case passwordless.verify(auth, attempt) {
 - `issue` returns `Ok(Ok(Nil))`, or `Ok(Error(store.Full))` when the store is full. It must never replace a stored identifier: answer `Error(store.IncompatibleData)`. `store.same_issue` is gone.
 - `revoke` returns `store.RevokeRefusal`, as `store.revoke_row` does. A challenge that is not stored is `NoSuchChallenge`.
 
-The documentation of `correio/passwordless/store` lists every rule that a store must keep.
+The documentation of `correio/passwordless/store` lists every rule that a store must keep. Run `store_contract.broken_rules` and `store_contract.answers_without_storage` in the tests of the store: each returns an empty list for a sound one.

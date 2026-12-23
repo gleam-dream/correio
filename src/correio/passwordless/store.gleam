@@ -1,7 +1,8 @@
 //// Trusted adapter protocol. Applications normally use passwordless.Service.
 ////
 //// That a challenge works once rests on these rules, and the types check none
-//// of them.
+//// of them. Run `correio/passwordless/store_contract` in the tests of a custom
+//// store.
 ////
 //// - Serialize the commands on one challenge, and sample the time after
 ////   acquiring serialization.
