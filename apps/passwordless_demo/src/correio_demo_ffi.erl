@@ -1,9 +1,8 @@
 -module(correio_demo_ffi).
 -behaviour(gen_server).
--export([start/2, call/2, stop/1, random_token/0, milliseconds/0]).
+-export([start/2, call/2, stop/1, milliseconds/0]).
 -export([owner/0, owner_call/2, stop_supervisor/1, log_warning/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
-random_token() -> base64:encode(crypto:strong_rand_bytes(32), #{mode => urlsafe, padding => false}).
 milliseconds() -> erlang:system_time(millisecond).
 owner() -> self().
 owner_call(Owner, Function) ->
@@ -78,9 +77,14 @@ body(Socket, Method, Target, Headers) ->
     Length = case lists:keyfind(<<"content-length">>, 1, Headers) of false -> 0; {_, Value} -> binary_to_integer(Value) end,
     true = Length >= 0 andalso Length =< 4096,
     ok = inet:setopts(Socket, [{packet, raw}]),
-    case Length of 0 -> {ok, {request, Method, Target, Headers, <<>>}};
-      _ -> case gen_tcp:recv(Socket, Length, 5000) of {ok, Body} -> {ok, {request, Method, Target, Headers, Body}}; _ -> {error, body} end
+    case Length of 0 -> {ok, request(Method, Target, Headers, <<>>)};
+      _ -> case gen_tcp:recv(Socket, Length, 5000) of {ok, Body} -> {ok, request(Method, Target, Headers, Body)}; _ -> {error, body} end
     end
   catch _:_ -> {error, malformed} end.
+%% A gleam/http Request.
+request(Method, Target, Headers, Body) ->
+  {ok, Parsed} = 'gleam@http':parse_method(Method),
+  {Path, Query} = case binary:split(Target, <<"?">>) of [P, Q] -> {P, {some, Q}}; [P] -> {P, none} end,
+  {request, Parsed, Headers, Body, http, <<"127.0.0.1">>, none, Path, Query}.
 send_response(Socket, {response, Status, Headers, Body}) ->
   gen_tcp:send(Socket, ["HTTP/1.1 ", integer_to_list(Status), " Response\r\nConnection: close\r\nContent-Length: ", integer_to_list(byte_size(Body)), "\r\n", [[Name, ": ", Value, "\r\n"] || {Name,Value} <- Headers], "\r\n", Body]).

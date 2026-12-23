@@ -1,4 +1,4 @@
-//// Local-only application consumer. The caller owns the PostgreSQL pool.
+//// Local-only application consumer. The caller supplies the challenge store.
 
 import correio/address
 import correio/capture
@@ -11,7 +11,8 @@ import gleam/bit_array
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/http
-import gleam/http/request as http_request
+import gleam/http/request.{type Request}
+import gleam/http/response.{type Response, Response}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -23,19 +24,6 @@ import gleam/string
 import gleam/time/timestamp
 import gleam/uri
 import identity.{type AccountId, AccountId}
-
-pub type Request {
-  Request(
-    method: String,
-    target: String,
-    headers: List(#(String, String)),
-    body: String,
-  )
-}
-
-pub type Response {
-  Response(status: Int, headers: List(#(String, String)), body: String)
-}
 
 pub opaque type Demo {
   Demo(
@@ -253,56 +241,42 @@ pub fn stop(demo: Demo) -> Result(Nil, StopError) {
   capture.stop(demo.capture) |> result.map_error(fn(_) { CaptureStopFailed })
 }
 
-fn handle(state: State, request: Request) -> #(State, Response) {
-  let path =
-    string.split(request.target, "?") |> list.first |> result.unwrap("")
+fn handle(
+  state: State,
+  request: Request(String),
+) -> #(State, Response(String)) {
   let inspects_mail =
-    path == "/dev/mailbox" || string.starts_with(path, "/dev/mailbox/")
+    request.path == "/dev/mailbox"
+    || string.starts_with(request.path, "/dev/mailbox/")
   case state.mailbox {
     Some(mailbox) if inspects_mail -> #(
       state,
-      mailbox_response(mailbox, request, path),
+      correio_mailbox.handle(mailbox, request),
     )
-    _ -> handle_application(state, request, path)
+    _ -> handle_application(state, request)
   }
-}
-
-fn mailbox_response(
-  mailbox: correio_mailbox.Mailbox,
-  request: Request,
-  path: String,
-) -> Response {
-  let req =
-    http_request.new()
-    |> http_request.set_method(
-      http.parse_method(request.method) |> result.unwrap(http.Options),
-    )
-    |> http_request.set_path(path)
-  let response = correio_mailbox.handle(mailbox, req)
-  Response(response.status, response.headers, response.body)
 }
 
 fn handle_application(
   state: State,
-  request: Request,
-  path: String,
-) -> #(State, Response) {
+  request: Request(String),
+) -> #(State, Response(String)) {
   let now = milliseconds()
   let state = prune(state, now)
-  case request.method, path {
-    "GET", "/" -> #(
+  case request.method, request.path {
+    http.Get, "/" -> #(
       state,
       response(
         200,
         "<form method=post action=/issue><input name=email><button>Email sign-in link</button></form>",
       ),
     )
-    "POST", "/issue" -> issue(state, request, now)
-    "GET", "/login" -> landing(state, request)
-    "GET", "/confirm" -> confirm_page(state, request)
-    "GET", "/code" -> code_page(state, request)
-    "POST", "/confirm" -> confirm(state, request)
-    "GET", "/session" -> session(state, request, now)
+    http.Post, "/issue" -> issue(state, request, now)
+    http.Get, "/login" -> landing(state, request)
+    http.Get, "/confirm" -> confirm_page(state, request)
+    http.Get, "/code" -> code_page(state, request)
+    http.Post, "/confirm" -> confirm(state, request)
+    http.Get, "/session" -> session(state, request, now)
     _, _ -> #(state, response(404, "Not found"))
   }
 }
@@ -310,7 +284,11 @@ fn handle_application(
 /// The reply depends only on the request and admission, never on whether the
 /// account exists: the account check, issuance, and delivery run afterwards in
 /// a supervised worker, whose failures are logged rather than answered.
-fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
+fn issue(
+  state: State,
+  request: Request(String),
+  now: Int,
+) -> #(State, Response(String)) {
   case header(request, "origin") == state.origin {
     False -> #(state, response(403, "Request refused"))
     True -> {
@@ -320,7 +298,7 @@ fn issue(state: State, request: Request, now: Int) -> #(State, Response) {
         "code" -> Code
         _ -> Link
       }
-      let browser = random_token()
+      let browser = challenge.random_token()
       let #(state, origin_allowed) =
         admit(state, "origin:" <> state.origin, 20, now)
       let #(state, destination_allowed) =
@@ -418,7 +396,7 @@ fn record_and_send(
       challenge.id(issued.challenge),
       job.destination,
       job.browser,
-      random_token(),
+      challenge.random_token(),
       job.mode,
       AwaitingAnswer(None),
       challenge.expires_at(issued.challenge),
@@ -432,7 +410,7 @@ fn record_and_send(
 }
 
 fn record(state: State, pending: Pending) -> #(State, Bool) {
-  case dict.size(state.pending) < 100 {
+  case dict.size(state.pending) < most_pending {
     True -> #(
       State(
         ..state,
@@ -506,9 +484,12 @@ fn forget(job: IssueJob) -> Nil {
   Nil
 }
 
-fn landing(state: State, request: Request) -> #(State, Response) {
+fn landing(
+  state: State,
+  request: Request(String),
+) -> #(State, Response(String)) {
   let browser = cookie_value(request, "browser")
-  let fields = target_parameters(request.target)
+  let fields = query(request)
   case dict.get(state.pending, browser) {
     Ok(pending) if pending.mode == Link ->
       case
@@ -540,7 +521,10 @@ fn landing(state: State, request: Request) -> #(State, Response) {
   }
 }
 
-fn confirm_page(state: State, request: Request) -> #(State, Response) {
+fn confirm_page(
+  state: State,
+  request: Request(String),
+) -> #(State, Response(String)) {
   case dict.get(state.pending, cookie_value(request, "browser")) {
     Ok(pending) -> #(
       state,
@@ -555,20 +539,23 @@ fn confirm_page(state: State, request: Request) -> #(State, Response) {
   }
 }
 
-fn code_page(state: State, request: Request) -> #(State, Response) {
-  let id = target_parameters(request.target) |> field("id")
+fn code_page(
+  state: State,
+  request: Request(String),
+) -> #(State, Response(String)) {
+  let id = query(request) |> field("id")
   let found =
     state.pending
     |> dict.values
     |> list.find(fn(pending) { pending.id == id && pending.mode == Code })
-  case found, dict.size(state.pending) < 100 {
+  case found, dict.size(state.pending) < most_pending {
     Ok(pending), True -> {
-      let browser = random_token()
+      let browser = challenge.random_token()
       let pending =
         Pending(
           ..pending,
           browser:,
-          csrf: random_token(),
+          csrf: challenge.random_token(),
           verification: AwaitingAnswer(None),
         )
       let state =
@@ -588,7 +575,10 @@ fn code_page(state: State, request: Request) -> #(State, Response) {
   }
 }
 
-fn confirm(state: State, request: Request) -> #(State, Response) {
+fn confirm(
+  state: State,
+  request: Request(String),
+) -> #(State, Response(String)) {
   let browser = cookie_value(request, "browser")
   let fields = parameters(request.body)
   case dict.get(state.pending, browser) {
@@ -637,9 +627,9 @@ fn confirm(state: State, request: Request) -> #(State, Response) {
 fn verification_result(
   state: State,
   pending: Pending,
-  request: Request,
+  request: Request(String),
   outcome: Result(challenge.Verified(AccountId), auth.VerifyError(AccountId)),
-) -> #(State, Response) {
+) -> #(State, Response(String)) {
   case outcome {
     Ok(evidence) -> publish(state, pending, evidence, request)
     Error(auth.Refused(_)) -> {
@@ -674,8 +664,8 @@ fn publish(
   state: State,
   pending: Pending,
   evidence: challenge.Verified(AccountId),
-  request: Request,
-) -> #(State, Response) {
+  request: Request(String),
+) -> #(State, Response(String)) {
   let pending = Pending(..pending, verification: Confirmed(evidence))
   let state =
     State(
@@ -691,7 +681,7 @@ fn publish(
       let publication = challenge.verification_id(evidence)
       let session_id =
         dict.get(state.publications, publication)
-        |> result.unwrap(random_token())
+        |> result.unwrap(challenge.random_token())
       let sessions =
         state.sessions
         |> dict.delete(cookie_value(request, "session"))
@@ -720,7 +710,11 @@ fn publish(
   }
 }
 
-fn session(state: State, request: Request, now: Int) -> #(State, Response) {
+fn session(
+  state: State,
+  request: Request(String),
+  now: Int,
+) -> #(State, Response(String)) {
   case dict.get(state.sessions, cookie_value(request, "session")) {
     Ok(session) if session.expires_at > now -> #(
       state,
@@ -757,6 +751,9 @@ fn admit(state: State, key: String, limit: Int, now: Int) -> #(State, Bool) {
   }
 }
 
+/// Sign-ins that may wait for confirmation at one time.
+const most_pending = 100
+
 fn prune(state: State, now: Int) -> State {
   let sessions =
     dict.filter(state.sessions, fn(_, value) { value.expires_at > now })
@@ -775,7 +772,7 @@ fn prune(state: State, now: Int) -> State {
   )
 }
 
-fn response(status: Int, body: String) -> Response {
+fn response(status: Int, body: String) -> Response(String) {
   Response(status, security_headers(), body)
 }
 
@@ -799,20 +796,16 @@ fn cookie(name: String, value: String) -> String {
   name <> "=" <> value <> "; Path=/; HttpOnly; SameSite=" <> policy
 }
 
-fn header(request: Request, name: String) -> String {
-  request.headers |> list.key_find(name) |> result.unwrap("")
+fn header(request: Request(String), name: String) -> String {
+  request.get_header(request, name) |> result.unwrap("")
 }
 
-fn cookie_value(request: Request, name: String) -> String {
-  header(request, "cookie")
-  |> string.split(";")
-  |> list.find_map(fn(item) {
-    case string.split(string.trim(item), "=") {
-      [key, value] if key == name -> Ok(value)
-      _ -> Error(Nil)
-    }
-  })
-  |> result.unwrap("")
+fn cookie_value(request: Request(String), name: String) -> String {
+  request.get_cookies(request) |> field(name)
+}
+
+fn query(request: Request(String)) -> List(#(String, String)) {
+  request.get_query(request) |> result.unwrap([])
 }
 
 fn parameters(value: String) -> List(#(String, String)) {
@@ -822,16 +815,6 @@ fn parameters(value: String) -> List(#(String, String)) {
 fn field(fields: List(#(String, String)), name: String) -> String {
   list.key_find(fields, name) |> result.unwrap("")
 }
-
-fn target_parameters(target: String) -> List(#(String, String)) {
-  case string.split(target, "?") {
-    [_, query] -> parameters(query)
-    _ -> []
-  }
-}
-
-@external(erlang, "correio_demo_ffi", "random_token")
-fn random_token() -> String
 
 @external(erlang, "correio_demo_ffi", "milliseconds")
 fn milliseconds() -> Int
@@ -854,7 +837,7 @@ fn log_warning(text: String) -> Nil
 @external(erlang, "correio_demo_ffi", "start")
 fn start_runtime(
   initial: fn(Int) -> state,
-  handler: fn(state, Request) -> #(state, Response),
+  handler: fn(state, Request(String)) -> #(state, Response(String)),
 ) -> Result(#(Runtime(state), Int), Nil)
 
 @external(erlang, "correio_demo_ffi", "call")

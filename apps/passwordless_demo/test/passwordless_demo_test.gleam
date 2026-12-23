@@ -12,6 +12,7 @@ import correio_postgres
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http/request as http_request
+import gleam/http/response.{type Response}
 import gleam/int
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
@@ -99,11 +100,11 @@ fn stop(fixture: Fixture) {
   stop_pool(fixture.pool)
 }
 
-fn header(response: demo.Response, name: String) -> String {
+fn header(response: Response(String), name: String) -> String {
   list.key_find(response.headers, name) |> result.unwrap("")
 }
 
-fn set_cookie(response: demo.Response) -> String {
+fn set_cookie(response: Response(String)) -> String {
   header(response, "set-cookie")
   |> string.split(";")
   |> list.first
@@ -115,7 +116,7 @@ fn post(
   target: String,
   cookie: String,
   body: String,
-) -> demo.Response {
+) -> Response(String) {
   request(
     demo.port(app),
     "POST",
@@ -125,7 +126,7 @@ fn post(
   )
 }
 
-fn get(app: demo.Demo, target: String, cookie: String) -> demo.Response {
+fn get(app: demo.Demo, target: String, cookie: String) -> Response(String) {
   request(demo.port(app), "GET", target, [#("cookie", cookie)], "")
 }
 
@@ -174,7 +175,7 @@ fn last_mail(app: demo.Demo) -> String {
   }
 }
 
-fn csrf(page: demo.Response) -> String {
+fn csrf(page: Response(String)) -> String {
   let assert [_, after] = string.split(page.body, "name=csrf value=")
   let assert [value, ..] = string.split(after, ">")
   value
@@ -421,7 +422,7 @@ fn request(
   target: String,
   headers: List(#(String, String)),
   body: String,
-) -> demo.Response
+) -> Response(String)
 
 pub fn http_code_identifier_cannot_copy_verified_browser_authority_test() {
   let fixture = start()
