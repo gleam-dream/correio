@@ -167,6 +167,10 @@ fn issue(
   timeout: Int,
   command: store.Issue(a),
 ) -> Result(store.Row(a), store.Fault) {
+  use subject <- result.try(
+    run_codec(fn() { codec.encode(command.subject) })
+    |> result.replace_error(store.IncompatibleData),
+  )
   use _ <- result.try(
     pog.query("insert into ecarta_challenges
     (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
@@ -174,7 +178,7 @@ fn issue(
     where " <> clock_ms <> " < $7
     on conflict (id) do nothing")
     |> pog.parameter(pog.text(command.id))
-    |> pog.parameter(pog.text(codec.encode(command.subject)))
+    |> pog.parameter(pog.text(subject))
     |> pog.parameter(pog.text(command.scope))
     |> pog.parameter(pog.text(command.purpose))
     |> pog.parameter(pog.text(command.destination))
@@ -243,7 +247,7 @@ fn row_decoder(codec: Codec(a)) -> decode.Decoder(Result(store.Row(a), Nil)) {
     _, _, _ -> Error(Nil)
   }
   case
-    codec.decode(encoded),
+    run_codec(fn() { codec.decode(encoded) }) |> result.flatten,
     state,
     attempts >= 0
     && attempts + list.length(failed) <= 100
@@ -366,6 +370,11 @@ fn refused(error: pog.QueryError) -> store.Fault {
       }
   }
 }
+
+/// Runs the application's codec. One that panics does so on every try, so the
+/// caller reports incompatible data and not an outcome to recover.
+@external(erlang, "correio_postgres_ffi", "run_codec")
+fn run_codec(function: fn() -> a) -> Result(a, Nil)
 
 @external(erlang, "correio_postgres_ffi", "protect")
 fn protect(function: fn() -> Result(a, store.Fault)) -> Result(a, store.Fault)
