@@ -2,10 +2,12 @@ import correio/challenge
 import correio/passwordless as auth
 import correio/passwordless/memory
 import correio/passwordless/store
+import gleam/bit_array
 import gleam/erlang/process.{type Name, type Pid}
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
+import gleam/string
 import gleeunit/should
 
 type Account {
@@ -40,6 +42,47 @@ pub fn twenty_four_independent_commands_have_one_winner_test() {
   |> should.equal(23)
   stop(runtime)
 }
+
+/// An application may log any of these values, or crash while it holds one.
+pub fn no_printed_value_shows_the_signing_key_test() {
+  let assert Ok(runtime) = start(2)
+  let backing = runtime.store
+  let assert Ok(rules) = challenge.new("my-app", "login", key)
+  let service = auth.new(backing, rules)
+  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
+  let id = challenge.id(issued.challenge)
+  let silent =
+    store.Store(
+      ..backing,
+      issue: fn(_) { Error(store.Unknown) },
+      verify: fn(_) { Error(store.Unknown) },
+      revoke: fn(_) { Error(store.Unknown) },
+    )
+  let service = auth.new(silent, rules)
+  let assert Error(auth.IssueUnknown(_)) as issue =
+    auth.issue(service, Account(7), email, auth.MagicLink)
+  let assert Error(auth.VerifyUnknown(_)) as verify =
+    auth.verify(service, id, email, issued.answer)
+  let assert Error(auth.RevokeUnknown(_)) as revoke = auth.revoke(service, id)
+  shows_key(rules) |> should.be_false
+  shows_key(service) |> should.be_false
+  shows_key(issue) |> should.be_false
+  shows_key(verify) |> should.be_false
+  shows_key(revoke) |> should.be_false
+  // The search finds a key that is there.
+  shows_key(#(key)) |> should.be_true
+  stop(runtime)
+}
+
+fn shows_key(value: a) -> Bool {
+  let assert Ok(text) = bit_array.to_string(key)
+  string.contains(string.inspect(value), text)
+  || string.contains(erlang_format(value), text)
+}
+
+/// The value as crash reports and Erlang's logger print it.
+@external(erlang, "correio_auth_test_ffi", "erlang_format")
+fn erlang_format(value: a) -> String
 
 /// Runs every command, and loses the acknowledgement of the first one.
 fn lose_first(
