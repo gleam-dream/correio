@@ -168,6 +168,33 @@ pub fn configured_authentication_cannot_silently_downgrade_test() {
   raw |> should.equal(<<>>)
 }
 
+/// An application may log any of these values, or crash while it holds one.
+pub fn no_printed_value_shows_the_password_test() {
+  let #(port, peer) = peer(Starttls)
+  let assert Ok(config) =
+    smtp.starttls("localhost", port, "localhost")
+    |> result.try(smtp.trust_roots(_, certificate()))
+    |> result.try(smtp.credentials(_, "private-user", "private-password"))
+  let outcome = smtp.send(config, mail())
+  outcome |> should.equal(delivery.NotSent(delivery.AuthenticationFailed))
+  let _ = report(peer)
+  shows_password(config) |> should.be_false
+  shows_password(smtp.deadline(config, 1000)) |> should.be_false
+  shows_password(smtp.sender(config)) |> should.be_false
+  shows_password(outcome) |> should.be_false
+  // The search finds a password that is there.
+  shows_password(#("private-password")) |> should.be_true
+}
+
+fn shows_password(value: a) -> Bool {
+  string.contains(string.inspect(value), "private-password")
+  || string.contains(erlang_format(value), "private-password")
+}
+
+/// The value as crash reports and Erlang's logger print it.
+@external(erlang, "correio_auth_test_ffi", "erlang_format")
+fn erlang_format(value: a) -> String
+
 pub fn invalid_message_refuses_before_connecting_test() {
   let assert Ok(config) = smtp.local_test("127.0.0.1", 1, "localhost")
   let assert Ok(limits) = message.limits(1, 10, 8192, 1000, 1000, 10_000)
