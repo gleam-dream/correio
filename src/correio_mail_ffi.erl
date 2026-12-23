@@ -89,7 +89,6 @@ optional_header(_, []) -> [];
 optional_header(Name, Addresses) -> [{Name, mailboxes(Addresses)}].
 mailboxes(Addresses) -> lists:join(<<",\r\n ">>, [mailbox(A) || A <- Addresses]).
 mailbox({Email, none}) -> Email;
-mailbox({Email, {some, <<>>}}) -> Email;
 mailbox({Email, {some, Name}}) -> [display_name(Name), <<" <">>, Email, <<">">>].
 headers(Pairs) -> [[N, <<": ">>, V, <<"\r\n">>] || {N,V} <- Pairs].
 
