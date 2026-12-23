@@ -14,7 +14,7 @@ roots(Pem) ->
     [Der || {'Certificate', Der, not_encrypted} <- public_key:pem_decode(Pem),
             begin public_key:pkix_decode_cert(Der, otp), true end].
 
-submit(Host, Port, ClientName, Security, Credentials, Timeout, Trust, From, To, Raw) ->
+submit(Host, Port, ClientName, Security, Login, Timeout, Trust, From, To, Raw) ->
     Parent = self(), Ref = make_ref(),
     %% A peer cannot retain an unlimited multiline reply in the SMTP worker.
     %% The allowance includes the admitted raw binary and dot-stuffed copy.
@@ -22,7 +22,7 @@ submit(Host, Port, ClientName, Security, Credentials, Timeout, Trust, From, To, 
     {Worker, Monitor} = spawn_opt(fun() ->
         %% The worker's own timer bounds its lifetime if its caller exits.
         {ok, Timer} = timer:kill_after(Timeout),
-        Result = exchange(Parent, Ref, Host, Port, ClientName, Security, Credentials, Timeout, Trust, From, To, Raw),
+        Result = exchange(Parent, Ref, Host, Port, ClientName, Security, Login, Timeout, Trust, From, To, Raw),
         Parent ! {Ref, result, Result},
         timer:cancel(Timer)
     end,[monitor,{max_heap_size,#{size => HeapWords,kill => true,error_logger => false,include_shared_binaries => true}}]),
@@ -51,10 +51,10 @@ stopped(Worker, Monitor, Ref, Possible) ->
 interrupted(true) -> uncertain;
 interrupted(false) -> {before_send,deadline_exceeded}.
 
-exchange(Parent, Ref, Host, Port, ClientName, Security, Credentials, Timeout, Trust, From, To, Raw) ->
+exchange(Parent, Ref, Host, Port, ClientName, Security, Login, Timeout, Trust, From, To, Raw) ->
     try
         application:ensure_all_started(ssl),
-        Options = options(Host,Port,ClientName,Security,Credentials,Timeout,Trust),
+        Options = options(Host,Port,ClientName,Security,Login,Timeout,Trust),
         case gen_smtp_client:open(Options) of
             {ok,Socket} -> deliver(Parent,Ref,Socket,From,To,Raw);
             Error -> {before_send,open_failure(Error)}
@@ -90,7 +90,7 @@ open_failure(auth_failed) -> authentication_failed;
 open_failure(auth) -> authentication_failed;
 open_failure(_) -> connection_unavailable.
 
-options(Host,Port,ClientName,Security,Credentials,Timeout,Trust) ->
+options(Host,Port,ClientName,Security,Login,Timeout,Trust) ->
     Base = [{relay,binary_to_list(Host)}, {port,Port}, {hostname,binary_to_list(ClientName)},
             {no_mx_lookups,true}, {retries,0}, {timeout,Timeout}, {protocol,smtp}],
     TLS = case Security of
@@ -106,5 +106,5 @@ options(Host,Port,ClientName,Security,Credentials,Timeout,Trust) ->
                 implicit_tls -> [{tls,never},{ssl,true},{tls_options,TlsOptions},{sockopts,TlsOptions}]
             end
     end,
-    Auth = case Credentials of none -> [{auth,never}]; {some,{User,Pass}} -> [{auth,always},{username,binary_to_list(User)},{password,binary_to_list(Pass)}] end,
+    Auth = case Login of none -> [{auth,never}]; {some,Credentials} -> {User,Pass} = Credentials(), [{auth,always},{username,binary_to_list(User)},{password,binary_to_list(Pass)}] end,
     Base ++ TLS ++ Auth.

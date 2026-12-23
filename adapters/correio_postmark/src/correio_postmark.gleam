@@ -8,7 +8,7 @@ import correio/message
 import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/http
-import gleam/http/request
+import gleam/http/request.{type Request}
 import gleam/int
 import gleam/json
 import gleam/list
@@ -23,10 +23,14 @@ import http_gun/redaction as http_redaction
 
 pub const server_token_header = "x-postmark-server-token"
 
+/// Printing a configuration does not show the server token. Code that inspects a
+/// function's captured values can still read it.
 pub opaque type Config {
   Config(
     client: http_gun.Client,
-    token: String,
+    /// Adds the server token to a request. A field with the token itself would
+    /// be printed by every log line and crash report that shows this value.
+    authorize: fn(Request(String)) -> Request(String),
     local_port: Option(Int),
     timeout_ms: Int,
     response_bytes: Int,
@@ -73,7 +77,7 @@ pub fn new(
     True ->
       Ok(Config(
         client,
-        server_token,
+        request.set_header(_, server_token_header, server_token),
         None,
         10_000,
         65_536,
@@ -206,7 +210,7 @@ pub fn send(
             |> request.set_method(http.Post)
             |> request.set_header("content-type", "application/json")
             |> request.set_header("accept", "application/json")
-            |> request.set_header(server_token_header, config.token)
+            |> config.authorize
             |> request.set_body(payload)
           let client =
             config.client
