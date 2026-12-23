@@ -3,6 +3,7 @@
 //// Times are Unix milliseconds. SQL identifiers are fixed; values are parameters.
 
 import correio/passwordless/store
+import gleam/bool
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -25,8 +26,7 @@ pub fn new(pool: process.Name(pog.Message), codec: Codec(a)) -> store.Store(a) {
 }
 
 /// Query deadlines bound lock waits and exchanges. A statement that times out
-/// inside a transaction whose rollback the server acknowledged is
-/// `Unavailable`. A timeout that leaves a commit uncertain is `Unknown`.
+/// is `Unavailable`.
 pub fn with_timeout(
   pool: process.Name(pog.Message),
   codec: Codec(a),
@@ -44,22 +44,29 @@ fn configured(
   timeout: Int,
 ) -> store.Store(a) {
   store.Store(
-    now: fn() {
-      protect(fn() {
-        now(db, timeout)
-        |> result.map(store.Instant(_, incarnation))
-      })
-    },
-    issue: fn(command) {
-      transaction(db, timeout, fn(connection) {
-        issue(connection, codec, timeout, command)
-      })
-    },
+    now: fn() { protect(fn() { now(db, timeout) }) },
+    issue: fn(command) { protect(fn() { issue(db, codec, timeout, command) }) },
     verify: fn(command) {
-      transition(db, codec, timeout, command.id, store.verify_row, command)
+      transition(
+        db,
+        codec,
+        timeout,
+        command.id,
+        store.verify_row,
+        command,
+        store.Missing,
+      )
     },
     revoke: fn(command) {
-      transition(db, codec, timeout, command.id, store.revoke_row, command)
+      transition(
+        db,
+        codec,
+        timeout,
+        command.id,
+        store.revoke_row,
+        command,
+        store.NoSuchChallenge,
+      )
     },
     cleanup: fn() {
       protect(fn() {
@@ -72,7 +79,7 @@ fn configured(
         |> pog.timeout(timeout)
         |> pog.execute(db)
         |> result.map(fn(rows) { rows.count })
-        |> result.map_error(write_fault)
+        |> result.map_error(fault)
       })
     },
   )
@@ -85,13 +92,14 @@ fn transition(
   timeout: Int,
   id: String,
   apply: fn(store.Row(a), command, Int) ->
-    #(store.Row(a), Result(reply, store.Refusal)),
+    #(store.Row(a), Result(reply, refusal)),
   command: command,
-) -> Result(Result(reply, store.Refusal), store.Fault) {
+  missing: refusal,
+) -> Result(Result(reply, refusal), store.Fault) {
   use connection <- transaction(db, timeout)
   use found <- result.try(find_locked(connection, codec, id))
   case found {
-    None -> Ok(Error(store.Missing))
+    None -> Ok(Error(missing))
     Some(row) -> {
       use time <- result.try(now(connection, timeout))
       let #(next, reply) = apply(row, command, time)
@@ -129,20 +137,15 @@ fn migrate_schema(db: pog.Connection) -> Result(Nil, store.Fault) {
   )",
     )
     |> pog.execute(db)
-    |> result.map_error(write_fault),
+    |> result.map_error(fault),
   )
   pog.query(
     "create index if not exists ecarta_challenges_retention on ecarta_challenges (retain_until_ms)",
   )
   |> pog.execute(db)
   |> result.map(fn(_) { Nil })
-  |> result.map_error(write_fault)
+  |> result.map_error(fault)
 }
-
-/// PostgreSQL rows outlive every application and database restart, so the
-/// store has one incarnation. The insert itself refuses a command whose
-/// challenge has expired, and a consumed row stays until its retention ends.
-const incarnation = "postgresql"
 
 /// The server clock in Unix milliseconds.
 const clock_ms = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint"
@@ -153,7 +156,7 @@ fn now(db: pog.Connection, timeout: Int) -> Result(Int, store.Fault) {
     |> pog.timeout(timeout)
     |> pog.returning(decode.at([0], decode.int))
     |> pog.execute(db)
-    |> result.map_error(refused),
+    |> result.map_error(fault),
   )
   case rows.rows {
     [time] -> Ok(time)
@@ -161,41 +164,36 @@ fn now(db: pog.Connection, timeout: Int) -> Result(Int, store.Fault) {
   }
 }
 
+/// The primary key refuses an identifier that is stored already.
 fn issue(
   db: pog.Connection,
   codec: Codec(a),
   timeout: Int,
   command: store.Issue(a),
-) -> Result(store.Row(a), store.Fault) {
-  use _ <- result.try(
-    pog.query("insert into ecarta_challenges
-    (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
-    select $1,$2,$3,$4,$5,$6,$7,$8,$9,'active'
-    where " <> clock_ms <> " < $7
-    on conflict (id) do nothing")
-    |> pog.parameter(pog.text(command.id))
-    |> pog.parameter(pog.text(codec.encode(command.subject)))
-    |> pog.parameter(pog.text(command.scope))
-    |> pog.parameter(pog.text(command.purpose))
-    |> pog.parameter(pog.text(command.destination))
-    |> pog.parameter(pog.text(command.verifier))
-    |> pog.parameter(pog.int(command.expires_at))
-    |> pog.parameter(pog.int(command.retain_until))
-    |> pog.parameter(pog.int(command.attempts))
-    |> pog.execute(db)
-    |> result.map_error(refused),
+) -> Result(Result(Nil, store.Full), store.Fault) {
+  let subject = codec.encode(command.subject)
+  use <- bool.guard(
+    codec.decode(subject) != Ok(command.subject),
+    Error(store.IncompatibleData),
   )
-  use found <- result.try(find_locked(db, codec, command.id))
-  use time <- result.try(now(db, timeout))
-  case found {
-    None -> Error(store.IssueExpired)
-    Some(row) ->
-      case store.same_issue(row, command), time < row.retain_until {
-        False, _ -> Error(store.IdentityCollision)
-        True, False -> Error(store.IssueExpired)
-        True, True -> Ok(row)
-      }
-  }
+  pog.query(
+    "insert into ecarta_challenges
+    (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'active')",
+  )
+  |> pog.timeout(timeout)
+  |> pog.parameter(pog.text(command.id))
+  |> pog.parameter(pog.text(subject))
+  |> pog.parameter(pog.text(command.scope))
+  |> pog.parameter(pog.text(command.purpose))
+  |> pog.parameter(pog.text(command.destination))
+  |> pog.parameter(pog.text(command.verifier))
+  |> pog.parameter(pog.int(command.expires_at))
+  |> pog.parameter(pog.int(command.retain_until))
+  |> pog.parameter(pog.int(command.attempts))
+  |> pog.execute(db)
+  |> result.replace(Ok(Nil))
+  |> result.map_error(fault)
 }
 
 fn find_locked(
@@ -211,7 +209,7 @@ fn find_locked(
     |> pog.parameter(pog.text(id))
     |> pog.returning(row_decoder(codec))
     |> pog.execute(db)
-    |> result.map_error(refused),
+    |> result.map_error(fault),
   )
   case rows.rows {
     [] -> Ok(None)
@@ -294,18 +292,11 @@ fn save_transition(
       |> pog.parameter(pog.array(pog.text, row.failed_commands))
       |> pog.execute(db)
       |> result.map(fn(_) { Nil })
-      |> result.map_error(refused)
+      |> result.map_error(fault)
     }
   }
 }
 
-/// A lost reply inside the callback is `Unavailable`: the acknowledged rollback
-/// or commit, not the statement, decides what is stored. Pog returns
-/// `TransactionRolledBack` only after the server acknowledged the rollback,
-/// so such a fault is definite. `TransactionQueryError` carries a failed
-/// checkout, begin, commit, or rollback; only a failed checkout proves that
-/// nothing ran.
-///
 /// Pog applies no deadline to statements on a transaction's connection, so the
 /// transaction first sets a transaction-local `statement_timeout`. The server
 /// then cancels a statement, including a row-lock wait, that outlasts the
@@ -322,32 +313,21 @@ fn transaction(
           pog.query("select set_config('statement_timeout', $1, true)")
           |> pog.parameter(pog.text(int.to_string(timeout)))
           |> pog.execute(connection)
-          |> result.map_error(refused),
+          |> result.map_error(fault),
         )
         function(connection)
       })
     {
       Ok(value) -> Ok(value)
-      Error(pog.TransactionRolledBack(error)) -> Error(error)
-      Error(pog.TransactionQueryError(pog.ConnectionUnavailable)) ->
-        Error(store.Unavailable)
-      Error(pog.TransactionQueryError(_)) -> Error(store.Unknown)
+      Error(pog.TransactionRolledBack(reason)) -> Error(reason)
+      Error(pog.TransactionQueryError(error)) -> Error(fault(error))
     }
   })
 }
 
-/// Fault of a statement that commits by itself. A lost reply leaves its
-/// effect unknown.
-fn write_fault(error: pog.QueryError) -> store.Fault {
-  case error {
-    pog.QueryTimeout -> store.Unknown
-    _ -> refused(error)
-  }
-}
-
-/// Fault of a statement that did not run, that the server refused, or whose
-/// reply was lost. A refused statement stores nothing.
-fn refused(error: pog.QueryError) -> store.Fault {
+/// Why a statement gave no answer. A lost reply and a connection that was never
+/// free are alike: neither says what is stored.
+fn fault(error: pog.QueryError) -> store.Fault {
   case error {
     pog.ConnectionUnavailable | pog.QueryTimeout -> store.Unavailable
     pog.UnexpectedArgumentCount(_, _)

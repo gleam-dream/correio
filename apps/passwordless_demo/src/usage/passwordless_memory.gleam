@@ -1,11 +1,12 @@
 //// Verify an application-native subject with the in-memory store: supervision,
-//// issue, verify, refusals, revocation and recovery of an unknown outcome.
+//// issue, verify, refusals, revocation and asking an unanswered attempt again.
 
 import correio/challenge
 import correio/passwordless
 import correio/passwordless/memory
 import correio/passwordless/store
 import gleam/erlang/process
+import gleam/option.{type Option, None, Some}
 import gleam/otp/static_supervisor as supervisor
 
 /// Correio is generic over the application's subject type.
@@ -17,16 +18,16 @@ pub type AccountId {
 /// from its own secret store and keeps them stable across restarts.
 const demo_key = <<"0123456789abcdef0123456789abcdef":utf8>>
 
-/// Model a lost acknowledgement: the transition commits, but the first
-/// verification reports `Unknown` to the caller.
-fn losing_first_acknowledgement(
+/// Model a lost reply: the transition commits, but the caller hears nothing
+/// about it.
+fn losing_a_reply(
   inner: store.Store(a),
   lost: process.Subject(Nil),
 ) -> store.Store(a) {
   store.Store(..inner, verify: fn(command) {
     let committed = inner.verify(command)
     case process.receive(lost, 0) {
-      Ok(Nil) -> Error(store.Unknown)
+      Ok(Nil) -> Error(store.Unavailable)
       Error(Nil) -> committed
     }
   })
@@ -57,23 +58,27 @@ pub fn run() -> Nil {
       "alice@example.com",
       passwordless.EmailCode(challenge.EightDigits),
     )
-  let id = challenge.id(issued.challenge)
   let answer = issued.answer
+  // Make one attempt for each submitted form. It holds a keyed check value of
+  // the answer, never the answer.
+  let attempt = fn(destination, answer) {
+    passwordless.attempt(auth, issued.id, destination, answer)
+  }
 
   // A wrong answer or a changed destination is refused with a typed reason.
   assert_refused(
-    passwordless.verify(auth, id, "alice@example.com", "00000000"),
+    passwordless.verify(auth, attempt("alice@example.com", "00000000")),
     store.WrongAnswer,
   )
   assert_refused(
-    passwordless.verify(auth, id, "mallory@example.com", answer),
+    passwordless.verify(auth, attempt("mallory@example.com", answer)),
     store.BindingMismatch,
   )
 
   // Confirmed consumption yields opaque evidence. The application checks its
   // own account policy and publishes its own session.
   let assert Ok(evidence) =
-    passwordless.verify(auth, id, "alice@example.com", answer)
+    passwordless.verify(auth, attempt("alice@example.com", answer))
   assert challenge.subject(evidence) == AccountId(42)
   assert challenge.destination(evidence) == "alice@example.com"
   assert challenge.scope(evidence) == "example-app"
@@ -84,13 +89,13 @@ pub fn run() -> Nil {
 
   // A challenge is single use.
   assert_refused(
-    passwordless.verify(auth, id, "alice@example.com", answer),
+    passwordless.verify(auth, attempt("alice@example.com", answer)),
     store.Consumed,
   )
   // Only the right answer learns that: a wrong one reveals nothing about the
   // challenge's state.
   assert_refused(
-    passwordless.verify(auth, id, "alice@example.com", "00000000"),
+    passwordless.verify(auth, attempt("alice@example.com", "00000000")),
     store.WrongAnswer,
   )
 
@@ -102,10 +107,13 @@ pub fn run() -> Nil {
       "bob@example.com",
       passwordless.MagicLink,
     )
-  let link_id = challenge.id(link.challenge)
+  let link_id = link.id
   let assert Ok(Nil) = passwordless.revoke(auth, link_id)
   assert_refused(
-    passwordless.verify(auth, link_id, "bob@example.com", link.answer),
+    passwordless.verify(
+      auth,
+      passwordless.attempt(auth, link_id, "bob@example.com", link.answer),
+    ),
     store.Revoked,
   )
 
@@ -113,39 +121,63 @@ pub fn run() -> Nil {
   assert challenge.new("example-app", "login", <<1, 2, 3>>)
     == Error(challenge.WeakKey)
 
-  // An unknown outcome carries a recovery handle. Resolve the original
-  // operation through the same authority; never repeat it blindly.
+  // A store that gives no answer may still have consumed the challenge. The
+  // error carries the attempt, and asking it again gets the recorded answer.
   let lost = process.new_subject()
-  let recovering =
-    passwordless.new(
-      losing_first_acknowledgement(memory.store(challenges), lost),
-      config,
-    )
+  let unreliable =
+    passwordless.new(losing_a_reply(memory.store(challenges), lost), config)
   let assert Ok(pending) =
     passwordless.issue(
-      recovering,
+      unreliable,
       AccountId(9),
       "carol@example.com",
-      passwordless.MagicLink,
+      passwordless.EmailCode(challenge.EightDigits),
     )
+  let typed = passwordless.attempt(
+    unreliable,
+    pending.id,
+    "carol@example.com",
+    _,
+  )
   process.send(lost, Nil)
-  let assert Error(passwordless.VerifyUnknown(recovery)) =
-    passwordless.verify(
-      recovering,
-      challenge.id(pending.challenge),
-      "carol@example.com",
-      pending.answer,
-    )
-  let assert Ok(recovered) = passwordless.recover_verify(recovery)
-  assert challenge.subject(recovered) == AccountId(9)
+  let assert Error(passwordless.VerifyUnanswered(mistyped, store.Unavailable)) =
+    submit(unreliable, None, typed("00000000"))
+  // The person types the code again. The earlier attempt is asked first; it was
+  // wrong, so the new one is judged.
+  process.send(lost, Nil)
+  let assert Error(passwordless.VerifyUnanswered(mistyped, store.Unavailable)) =
+    submit(unreliable, Some(mistyped), typed(pending.answer))
+  let assert Ok(evidence) =
+    submit(unreliable, Some(mistyped), typed(pending.answer))
+  assert challenge.subject(evidence) == AccountId(9)
   Nil
 }
 
+// snips-start: passwordless-submit
+/// Judge one submitted form. Keep the attempt of a `VerifyUnanswered` error,
+/// for example in the pending sign-in, and pass it here with the next form: a
+/// reply that was lost may have consumed the challenge, and only the attempt
+/// that consumed it still gets the evidence.
+pub fn submit(
+  auth: passwordless.Service(a),
+  unanswered: Option(passwordless.Attempt),
+  new: passwordless.Attempt,
+) -> Result(challenge.Verified(a), passwordless.VerifyError) {
+  case unanswered {
+    None -> passwordless.verify(auth, new)
+    Some(earlier) ->
+      case passwordless.verify(auth, earlier) {
+        Error(passwordless.Refused(store.WrongAnswer)) ->
+          passwordless.verify(auth, new)
+        settled -> settled
+      }
+  }
+}
+
+// snips-end: passwordless-submit
+
 fn assert_refused(
-  result: Result(
-    challenge.Verified(AccountId),
-    passwordless.VerifyError(AccountId),
-  ),
+  result: Result(challenge.Verified(AccountId), passwordless.VerifyError),
   reason: store.Refusal,
 ) -> Nil {
   case result {

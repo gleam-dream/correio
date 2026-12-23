@@ -6,6 +6,7 @@ import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless as auth
+import correio/passwordless/store
 import correio_mailbox
 import gleam/bit_array
 import gleam/dict.{type Dict}
@@ -80,7 +81,8 @@ type Mode {
 
 type Verification {
   AwaitingAnswer(Option(String))
-  VerificationUnknown(auth.VerifyRecovery(AccountId))
+  /// The store gave no answer to this attempt, so it may have succeeded.
+  Unanswered(auth.Attempt)
   Confirmed(challenge.Verified(AccountId))
 }
 
@@ -387,19 +389,19 @@ fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
 fn record_and_send(
   job: IssueJob,
   account: AccountId,
-  issued: auth.Issued(AccountId),
+  issued: auth.Issued,
   mail: message.Message,
 ) -> Nil {
   let pending =
     Pending(
       account,
-      challenge.id(issued.challenge),
+      issued.id,
       job.destination,
       job.browser,
       challenge.random_token(),
       job.mode,
       AwaitingAnswer(None),
-      challenge.expires_at(issued.challenge),
+      issued.expires_at,
     )
   // The pending state exists before the mail does, so a link opened as soon
   // as it arrives finds it.
@@ -425,9 +427,9 @@ fn record(state: State, pending: Pending) -> #(State, Bool) {
 fn sign_in_mail(
   job: IssueJob,
   to: address.Address,
-  issued: auth.Issued(AccountId),
+  issued: auth.Issued,
 ) -> Result(message.Message, Nil) {
-  let id = challenge.id(issued.challenge)
+  let id = issued.id
   let body = case job.mode {
     Link -> job.origin <> "/login?id=" <> id <> "&answer=" <> issued.answer
     Code ->
@@ -594,12 +596,17 @@ fn confirm(
         True ->
           case pending.verification {
             Confirmed(evidence) -> publish(state, pending, evidence, request)
-            VerificationUnknown(recovery) ->
+            Unanswered(earlier) ->
               verification_result(
                 state,
                 pending,
                 request,
-                auth.recover_verify(recovery),
+                case auth.verify(state.service, earlier), pending.mode {
+                  // The earlier code was wrong, so the one typed now is judged.
+                  Error(auth.Refused(store.WrongAnswer)), Code ->
+                    submit(state, pending, field(fields, "answer"))
+                  settled, _ -> settled
+                },
               )
             AwaitingAnswer(link_answer) -> {
               let answer = case pending.mode {
@@ -610,12 +617,7 @@ fn confirm(
                 state,
                 pending,
                 request,
-                auth.verify(
-                  state.service,
-                  pending.id,
-                  state.account.email,
-                  answer,
-                ),
+                submit(state, pending, answer),
               )
             }
           }
@@ -624,11 +626,23 @@ fn confirm(
   }
 }
 
+/// One attempt for each submitted form.
+fn submit(
+  state: State,
+  pending: Pending,
+  answer: String,
+) -> Result(challenge.Verified(AccountId), auth.VerifyError) {
+  auth.verify(
+    state.service,
+    auth.attempt(state.service, pending.id, state.account.email, answer),
+  )
+}
+
 fn verification_result(
   state: State,
   pending: Pending,
   request: Request(String),
-  outcome: Result(challenge.Verified(AccountId), auth.VerifyError(AccountId)),
+  outcome: Result(challenge.Verified(AccountId), auth.VerifyError),
 ) -> #(State, Response(String)) {
   case outcome {
     Ok(evidence) -> publish(state, pending, evidence, request)
@@ -642,13 +656,8 @@ fn verification_result(
         response(403, "Challenge refused"),
       )
     }
-    Error(auth.VerifyFailed(_)) -> #(
-      state,
-      response(503, "Verification unavailable; retry confirmation"),
-    )
-    Error(auth.VerifyUnknown(recovery)) -> {
-      let pending =
-        Pending(..pending, verification: VerificationUnknown(recovery))
+    Error(auth.VerifyUnanswered(attempt, _)) -> {
+      let pending = Pending(..pending, verification: Unanswered(attempt))
       #(
         State(
           ..state,

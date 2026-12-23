@@ -62,7 +62,7 @@ fn start_losing_first_verify() -> Fixture {
     store.Store(..backing, verify: fn(command) {
       let reply = backing.verify(command)
       case increment(count) == 1 {
-        True -> Error(store.Unknown)
+        True -> Error(store.Unavailable)
         False -> reply
       }
     })
@@ -278,9 +278,12 @@ pub fn http_link_get_never_consumes_and_post_rotates_session_test() {
   |> should.equal(401)
   auth.verify(
     fixture.service,
-    pending_id(target),
-    "alice@example.com",
-    answer(target),
+    auth.attempt(
+      fixture.service,
+      pending_id(target),
+      "alice@example.com",
+      answer(target),
+    ),
   )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop(fixture)
@@ -334,9 +337,12 @@ pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
   let assert Ok(_) =
     auth.verify(
       fixture.service,
-      pending_id(target),
-      "alice@example.com",
-      answer(target),
+      auth.attempt(
+        fixture.service,
+        pending_id(target),
+        "alice@example.com",
+        answer(target),
+      ),
     )
   stop(fixture)
 }
@@ -423,7 +429,10 @@ pub fn http_cross_device_code_and_changed_account_policy_test() {
     "csrf=" <> csrf(page) <> "&answer=" <> answer,
   ).status
   |> should.equal(200)
-  auth.verify(fixture.service, id, "alice@example.com", answer)
+  auth.verify(
+    fixture.service,
+    auth.attempt(fixture.service, id, "alice@example.com", answer),
+  )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   let #(browser, target) = link(app)
   get(app, target, browser).status |> should.equal(303)
@@ -489,7 +498,7 @@ pub fn http_code_identifier_cannot_copy_verified_browser_authority_test() {
   stop(fixture)
 }
 
-pub fn http_uncertain_verification_recovers_original_command_for_same_browser_test() {
+pub fn http_unanswered_verification_is_asked_again_for_the_same_browser_test() {
   let fixture = start_losing_first_verify()
   let app = fixture.demo
   let #(browser, target) = link(app)
@@ -620,7 +629,7 @@ fn browser_run(
   preview: fn() -> Bool,
 ) -> Result(Nil, Nil)
 
-pub fn http_wrong_code_unknown_receipt_does_not_pin_future_answers_test() {
+pub fn http_wrong_code_without_an_answer_does_not_refuse_the_next_code_test() {
   let fixture = start_losing_first_verify()
   let app = fixture.demo
   let #(_, answer, target) = code(app)
@@ -629,10 +638,8 @@ pub fn http_wrong_code_unknown_receipt_does_not_pin_future_answers_test() {
   let csrf = "csrf=" <> csrf(page)
   post(app, "/confirm", cookie, csrf <> "&answer=wrong").status
   |> should.equal(503)
-  // The first retry resolves the old command and reports its original refusal.
-  post(app, "/confirm", cookie, csrf <> "&answer=" <> answer).status
-  |> should.equal(403)
-  // A later intentional submission creates a fresh command and can succeed.
+  // The retry asks about the earlier code first. That one was wrong, so the
+  // code typed now is judged in the same request.
   post(app, "/confirm", cookie, csrf <> "&answer=" <> answer).status
   |> should.equal(200)
   stop(fixture)
@@ -662,9 +669,12 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
   let assert Ok(_) =
     auth.verify(
       fixture.service,
-      pending_id(target),
-      "alice@example.com",
-      answer(target),
+      auth.attempt(
+        fixture.service,
+        pending_id(target),
+        "alice@example.com",
+        answer(target),
+      ),
     )
   stop(fixture)
 }

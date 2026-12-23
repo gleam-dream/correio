@@ -4,6 +4,10 @@
 
 Status: accepted
 
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes the recovery
+handles below, the row read back by an issue, and the challenge inside
+`passwordless.Issued`.
+
 ## Decision
 
 `correio/challenge` offers the passwordless challenge rules as pure

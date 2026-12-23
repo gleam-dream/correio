@@ -1,24 +1,51 @@
 //// Trusted adapter protocol. Applications normally use passwordless.Service.
-//// Implementations must serialize each command, sample milliseconds since Unix
-//// epoch after acquiring serialization, and return Unknown for ambiguous writes.
 ////
-//// An incarnation names one lifetime of a store's rows. A store whose rows do
-//// not survive a restart starts each lifetime with a new, unguessable
-//// incarnation, and refuses an `Issue` stamped with another incarnation as
-//// `IssueExpired`. A recovered issue therefore never inserts a challenge into a
-//// store that lost the row it may have written.
+//// That a challenge works once rests on these rules, and the types check none
+//// of them. Run `correio/passwordless/store_contract` in the tests of a custom
+//// store.
+////
+//// - Serialize the commands on one challenge, and sample the time after
+////   acquiring serialization.
+//// - Read one clock, in milliseconds since the Unix epoch, for `now`, `verify`
+////   and `revoke`. With any other time a challenge may never expire.
+//// - Save the row that `verify_row` or `revoke_row` returns before answering.
+//// - Report a failed read or save as a `Fault`, never as a refusal such as
+////   `Missing`, and never as a success.
+//// - Keep a consumed row until `retain_until`, and any other row at least
+////   until `expires_at`. While a row is kept, keep its `status` and
+////   `failed_commands` whole: they hold the identities by which a repeated
+////   command gets its first answer.
+//// - Answer with the receipt `verify_row` returned for the challenge that the
+////   command names.
+//// - Never replace a stored identifier: an `issue` whose identifier is stored
+////   already changes nothing and answers a fault. Replacing it would make a
+////   used challenge active again.
+////
+//// The service sends each `Issue` once. Code that wraps a store must not send it
+//// again: once a row is gone, the store cannot know it was used.
 
 import gleam/list
 
+/// Why a store gave no answer. It never says whether the command was written.
 pub type Fault {
   Unavailable
-  Unknown
-  Capacity
   IncompatibleData
-  IssueExpired
-  IdentityCollision
 }
 
+/// The store holds as many challenges as it may.
+pub type Full {
+  Full
+}
+
+/// Why a challenge was not withdrawn.
+pub type RevokeRefusal {
+  NoSuchChallenge
+  OtherBinding
+  AlreadyConsumed
+  AlreadyExpired
+}
+
+/// Why an attempt was refused.
 pub type Refusal {
   Missing
   Expired
@@ -53,11 +80,6 @@ pub type Row(a) {
   )
 }
 
-/// A store's current time and incarnation, read together.
-pub type Instant {
-  Instant(milliseconds: Int, incarnation: String)
-}
-
 pub type Issue(a) {
   Issue(
     id: String,
@@ -69,7 +91,6 @@ pub type Issue(a) {
     expires_at: Int,
     retain_until: Int,
     attempts: Int,
-    incarnation: String,
   )
 }
 
@@ -94,10 +115,10 @@ pub type Receipt(a) {
 
 pub type Store(a) {
   Store(
-    now: fn() -> Result(Instant, Fault),
-    issue: fn(Issue(a)) -> Result(Row(a), Fault),
+    now: fn() -> Result(Int, Fault),
+    issue: fn(Issue(a)) -> Result(Result(Nil, Full), Fault),
     verify: fn(Verify) -> Result(Result(Receipt(a), Refusal), Fault),
-    revoke: fn(Revoke) -> Result(Result(Nil, Refusal), Fault),
+    revoke: fn(Revoke) -> Result(Result(Nil, RevokeRefusal), Fault),
     /// Removes one batch of rows past retention, at most 1000, and returns how
     /// many it removed. Repeat until it returns 0 to remove them all.
     cleanup: fn() -> Result(Int, Fault),
@@ -196,21 +217,21 @@ pub fn revoke_row(
   row: Row(a),
   command: Revoke,
   now: Int,
-) -> #(Row(a), Result(Nil, Refusal)) {
+) -> #(Row(a), Result(Nil, RevokeRefusal)) {
   case row.scope == command.scope && row.purpose == command.purpose {
-    False -> #(row, Error(BindingMismatch))
+    False -> #(row, Error(OtherBinding))
     True ->
       case row.status {
-        Spent(_, _) -> #(row, Error(Consumed))
-        TimedOut -> #(row, Error(Expired))
+        Spent(_, _) -> #(row, Error(AlreadyConsumed))
+        TimedOut -> #(row, Error(AlreadyExpired))
         Withdrawn ->
           case now >= row.retain_until {
-            True -> #(Row(..row, status: TimedOut), Error(Expired))
+            True -> #(Row(..row, status: TimedOut), Error(AlreadyExpired))
             False -> #(row, Ok(Nil))
           }
         Active ->
           case now >= row.expires_at {
-            True -> #(Row(..row, status: TimedOut), Error(Expired))
+            True -> #(Row(..row, status: TimedOut), Error(AlreadyExpired))
             False -> #(Row(..row, status: Withdrawn), Ok(Nil))
           }
       }
@@ -219,16 +240,3 @@ pub fn revoke_row(
 
 @external(erlang, "correio_auth_ffi", "constant_equal")
 fn constant_equal(a: String, b: String) -> Bool
-
-/// Issue replay must match its immutable command, including native subject.
-pub fn same_issue(row: Row(a), command: Issue(a)) -> Bool {
-  row.id == command.id
-  && row.subject == command.subject
-  && row.scope == command.scope
-  && row.purpose == command.purpose
-  && row.destination == command.destination
-  && row.verifier == command.verifier
-  && row.expires_at == command.expires_at
-  && row.retain_until == command.retain_until
-  && row.attempts + list.length(row.failed_commands) == command.attempts
-}

@@ -44,13 +44,19 @@ type Security {
 /// only for TLS, so `credentials` and `trust_roots` accept only `Config(Tls)`.
 /// Code that chooses between the two at run time joins them at
 /// `delivery.Sender`, which `sender` returns for either.
+///
+/// Printing a configuration shows neither the user name nor the password. Code
+/// that inspects a function's captured values can still read both.
 pub opaque type Config(transport) {
   Config(
     host: String,
     port: Int,
     client_name: String,
     security: Security,
-    credentials: Option(#(String, String)),
+    /// Gives the user name and password to the exchange. As plain fields, they
+    /// would be printed by every log line and crash report that shows this
+    /// value.
+    login: Option(fn() -> #(String, String)),
     deadline_ms: Int,
     trust_roots: Option(BitArray),
     limits: Limits,
@@ -131,7 +137,7 @@ pub fn credentials(
     && !string.contains(password, "\u{0000}")
   case valid {
     False -> Error(InvalidCredentials)
-    True -> Ok(Config(..config, credentials: Some(#(username, password))))
+    True -> Ok(Config(..config, login: Some(fn() { #(username, password) })))
   }
 }
 
@@ -174,7 +180,7 @@ pub fn send(config: Config(transport), message: Message) -> Outcome {
           config.port,
           config.client_name,
           config.security,
-          config.credentials,
+          config.login,
           config.deadline_ms,
           config.trust_roots,
           address.email(sender),
@@ -213,7 +219,7 @@ fn submit(
   port: Int,
   client_name: String,
   security: Security,
-  credentials: Option(#(String, String)),
+  login: Option(fn() -> #(String, String)),
   deadline_ms: Int,
   roots: Option(BitArray),
   from: String,

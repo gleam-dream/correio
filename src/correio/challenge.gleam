@@ -53,11 +53,16 @@ import gleam/result
 import gleam/string
 
 /// A validated scope, purpose, signing key, and policy.
+///
+/// Printing a configuration, or a value that holds one, does not show the key.
+/// Code that inspects a function's captured values can still read it.
 pub opaque type Config {
   Config(
     scope: String,
     purpose: String,
-    key: BitArray,
+    /// Signs with the key. A field with the key itself would be printed by
+    /// every log line and crash report that shows a value holding this one.
+    sign: fn(List(String)) -> String,
     ttl_ms: Int,
     attempts: Int,
     retention_ms: Int,
@@ -137,7 +142,15 @@ pub fn new(
   {
     False, _ -> Error(InvalidBinding)
     _, False -> Error(WeakKey)
-    True, True -> Ok(Config(scope, purpose, key, 600_000, 5, 86_400_000))
+    True, True ->
+      Ok(Config(
+        scope:,
+        purpose:,
+        sign: keyed_verifier(key, _),
+        ttl_ms: 600_000,
+        attempts: 5,
+        retention_ms: 86_400_000,
+      ))
   }
 }
 
@@ -175,14 +188,31 @@ pub fn issue(
 ) -> Result(Challenge(a), IssueError) {
   case
     valid_binding(id),
-    valid_binding(destination),
+    issue_command(config, id, subject, destination, answer, now),
     answer != "" && valid_answer(answer)
   {
     False, _, _ -> Error(InvalidId)
-    _, False, _ -> Error(InvalidDestination)
+    _, Error(Nil), _ -> Error(InvalidDestination)
     _, _, False -> Error(InvalidAnswer)
-    True, True, True ->
-      store.Row(
+    True, Ok(command), True -> Ok(Challenge(store.issued(command)))
+  }
+}
+
+/// The store command that issues a challenge, or an error for an invalid
+/// destination.
+@internal
+pub fn issue_command(
+  config: Config,
+  id: String,
+  subject: a,
+  destination: String,
+  answer: String,
+  now: Int,
+) -> Result(store.Issue(a), Nil) {
+  case valid_binding(destination) {
+    False -> Error(Nil)
+    True ->
+      Ok(store.Issue(
         id:,
         subject:,
         scope: config.scope,
@@ -192,11 +222,7 @@ pub fn issue(
         expires_at: now + config.ttl_ms,
         retain_until: now + config.ttl_ms + config.retention_ms,
         attempts: config.attempts,
-        status: store.Active,
-        failed_commands: [],
-      )
-      |> Challenge
-      |> Ok
+      ))
   }
 }
 
@@ -234,7 +260,7 @@ pub fn revoke(
   config: Config,
   challenge: Challenge(a),
   now now: Int,
-) -> #(Challenge(a), Result(Nil, store.Refusal)) {
+) -> #(Challenge(a), Result(Nil, store.RevokeRefusal)) {
   let #(row, result) =
     store.revoke_row(
       challenge.row,
@@ -389,6 +415,13 @@ pub fn verify_command(
   }
 }
 
+/// The command under this configuration's scope and purpose. The verifier covers
+/// both, so a command made for others never matches.
+@internal
+pub fn bind(config: Config, command: store.Verify) -> store.Verify {
+  store.Verify(..command, scope: config.scope, purpose: config.purpose)
+}
+
 /// The store command that revokes challenge `id`.
 @internal
 pub fn revoke_command(config: Config, id: String) -> store.Revoke {
@@ -433,7 +466,7 @@ fn verifier(
   answer: String,
 ) -> String {
   // Stable verifier domain: package renaming must preserve outstanding answers.
-  keyed_verifier(config.key, [
+  config.sign([
     "ecarta-passwordless-v1",
     config.scope,
     config.purpose,

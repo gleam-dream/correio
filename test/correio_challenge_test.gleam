@@ -156,7 +156,7 @@ pub fn revoke_withdraws_the_challenge_test() {
   challenge.revoke(config(), withdrawn, now: 1003).1 |> should.equal(Ok(Nil))
   let #(spent, _) = verify(issued(), "first", answer, 1005)
   challenge.revoke(config(), spent, now: 1006).1
-  |> should.equal(Error(store.Consumed))
+  |> should.equal(Error(store.AlreadyConsumed))
 }
 
 pub fn bindings_are_checked_test() {
@@ -183,7 +183,7 @@ pub fn bindings_are_checked_test() {
   |> refusal
   |> should.equal(Error(store.BindingMismatch))
   challenge.revoke(other, issued, now: 1001).1
-  |> should.equal(Error(store.BindingMismatch))
+  |> should.equal(Error(store.OtherBinding))
 }
 
 pub fn a_different_key_cannot_verify_test() {
@@ -311,7 +311,7 @@ pub fn the_service_and_the_pure_core_agree_test() {
         email,
         auth.EmailCode(challenge.SixDigits),
       )
-    let served_id = challenge.id(served.challenge)
+    let served_id = served.id
     let right = served.answer
     let assert Ok(pure) =
       challenge.issue(
@@ -323,7 +323,7 @@ pub fn the_service_and_the_pure_core_agree_test() {
         now: 1000,
       )
     challenge.expires_at(pure)
-    |> should.equal(challenge.expires_at(served.challenge))
+    |> should.equal(served.expires_at)
     list.fold(steps, pure, fn(pure, step) {
       // Between steps the caller keeps only the stored form.
       let assert Ok(pure) =
@@ -335,7 +335,10 @@ pub fn the_service_and_the_pure_core_agree_test() {
       }
       clock_set(clock, now)
       let from_service = case
-        auth.verify(service, served_id, destination, given)
+        auth.verify(
+          service,
+          auth.attempt(service, served_id, destination, given),
+        )
       {
         Ok(evidence) ->
           Ok(#(
@@ -390,7 +393,7 @@ pub fn the_service_and_the_pure_core_agree_on_revocation_test() {
     |> supervisor.start
   let service = auth.new(memory.store(name), config())
   let assert Ok(served) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let served_id = challenge.id(served.challenge)
+  let served_id = served.id
   let right = served.answer
   let assert Ok(pure) =
     challenge.issue(
@@ -408,7 +411,7 @@ pub fn the_service_and_the_pure_core_agree_on_revocation_test() {
     _, _ -> panic as "revocation disagrees"
   }
   let assert Error(auth.Refused(reason)) =
-    auth.verify(service, served_id, email, right)
+    auth.verify(service, auth.attempt(service, served_id, email, right))
   challenge.verify(
     config(),
     pure,

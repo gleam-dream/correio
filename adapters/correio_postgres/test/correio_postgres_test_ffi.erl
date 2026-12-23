@@ -59,14 +59,14 @@ client_messages(startup, <<Length:32, Payload:(Length-4)/binary, Rest/binary>>, 
   client_messages(Next, Rest, Commit);
 client_messages(messages, <<Tag, Length:32, Payload:(Length-4)/binary, Rest/binary>>, Commit) when Length >= 4 ->
   IsCommit = case Tag of
-    $P -> case binary:split(Payload, <<0>>, [global]) of [_, <<"commit">> | _] -> true; _ -> false end;
+    $P -> case binary:split(Payload, <<0>>, [global]) of [_, <<"commit">> | _] -> true; [_, <<"insert into ecarta_challenges", _/binary>> | _] -> true; _ -> false end;
     $Q -> Payload =:= <<"commit", 0>>;
     _ -> false
   end,
   client_messages(messages, Rest, Commit orelse IsCommit);
 client_messages(Phase, Rest, Commit) -> {Phase, Rest, Commit}.
 committed_messages(<<Tag, Length:32, Payload:(Length-4)/binary, Rest/binary>>, Committed) when Length >= 4 ->
-  case Tag =:= $C andalso Payload =:= <<"COMMIT", 0>> of
+  case Tag =:= $C andalso (Payload =:= <<"COMMIT", 0>> orelse Payload =:= <<"INSERT 0 1", 0>>) of
     true -> {Rest, true};
     false -> committed_messages(Rest, Committed)
   end;

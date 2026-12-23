@@ -58,7 +58,67 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
 }
 ```
 
-## 3. The length of an email code is a closed type
+## 3. Verification takes an attempt
+
+Affects every caller of `passwordless.verify`, callers that handle unknown or failed outcomes, callers that read `issued.challenge`, and custom stores.
+
+**What changed.** The application makes an attempt first and passes it to `verify`. When the store gives no answer, `verify` returns `VerifyUnanswered` with that attempt, and the application verifies it again. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
+
+**Why.** A verification could consume the challenge and lose its reply. If the store was then unavailable during `recover_verify`, the answer was `VerifyFailed`, which read as "nothing was written", and the next `verify` refused the right answer as already used. `IssueUnknown` also held the login code, so printing it showed the code.
+
+**Before.**
+
+```gleam
+case passwordless.verify(auth, challenge.id(issued.challenge), email, answer) {
+  Ok(evidence) -> sign_in(evidence)
+  Error(passwordless.Refused(reason)) -> refuse(reason)
+  Error(passwordless.VerifyFailed(_)) -> ask_for_the_code_again()
+  Error(passwordless.VerifyUnknown(recovery)) -> keep(recovery)
+}
+```
+
+**After.**
+
+```gleam
+let attempt = passwordless.attempt(auth, issued.id, email, answer)
+case passwordless.verify(auth, attempt) {
+  Ok(evidence) -> sign_in(evidence)
+  Error(passwordless.Refused(reason)) -> refuse(reason)
+  Error(passwordless.VerifyUnanswered(attempt, _)) -> keep(attempt)
+}
+```
+
+- **Make one attempt for each submitted form.** Asking the same attempt again returns the answer recorded for it, so a successful attempt returns its evidence each time until retention ends. Start one session for each `challenge.verification_id`.
+- **Ask the kept attempt before you judge a new answer.** If it answers `WrongAnswer`, judge the new one. The `submit` function in the [memory example](../apps/passwordless_demo/src/usage/passwordless_memory.gleam) does this.
+- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
+- After an unanswered `issue` or `revoke`, call it again.
+- An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
+
+| 0.4                                                       | 0.5                                                              |
+| --------------------------------------------------------- | ---------------------------------------------------------------- |
+| `Issued(a)`, `issued.challenge`                           | `Issued`, `issued.id`, `issued.expires_at`                       |
+| `VerifyError(a)`, `IssueError(a)`, `RevokeError(a)`       | `VerifyError`, `IssueError`, `RevokeError`                       |
+| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(attempt, fault)`                               |
+| `IssueFailed(store.Capacity)`                             | `StoreFull`                                                      |
+| `IssueFailed(fault)`, `IssueUnknown(recovery)`            | `IssueUnanswered(fault)`                                         |
+| `InvalidIssue(challenge.InvalidDestination)`              | `InvalidDestination`                                             |
+| `RevokeFailed(fault)`, `RevokeUnknown(recovery)`          | `RevokeUnanswered(fault)`                                        |
+| `RevokeRefused(store.Consumed)`, `(store.Expired)`        | `RevokeRefused(store.AlreadyConsumed)`, `(store.AlreadyExpired)` |
+| `RevokeRefused(store.Missing)`, `(store.BindingMismatch)` | `RevokeRefused(store.NoSuchChallenge)`, `(store.OtherBinding)`   |
+| `RevokeRefused(store.Malformed)`                          | `RevokeRefused(store.NoSuchChallenge)`                           |
+
+`challenge.revoke` returns the same `store.RevokeRefusal`.
+
+**A custom store** changes in four places:
+
+- `store.Fault` is `Unavailable` or `IncompatibleData`. Return `Unavailable` where you returned `Unknown`.
+- `now` returns the milliseconds alone. `store.Instant` and the incarnation are gone.
+- `issue` returns `Ok(Ok(Nil))`, or `Ok(Error(store.Full))` when the store is full. It must never replace a stored identifier: answer `Error(store.IncompatibleData)`. `store.same_issue` is gone.
+- `revoke` returns `store.RevokeRefusal`, as `store.revoke_row` does. A challenge that is not stored is `NoSuchChallenge`.
+
+The documentation of `correio/passwordless/store` lists every rule that a store must keep. Run `store_contract.broken_rules` and `store_contract.answers_without_storage` in the tests of the store: each returns an empty list for a sound one.
+
+## 4. The length of an email code is a closed type
 
 Affects applications that issue email codes with `passwordless.EmailCode` or `challenge.random_code`, and code that matches every `passwordless.IssueError` or `challenge.ConfigError`.
 
@@ -89,10 +149,13 @@ An application that reads the length from its settings maps the number itself, a
 
 ## The adapters
 
-`correio_postgres` changes with this release (section 1). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
+`correio_postgres` changes with this release (sections 1 and 3). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
 
 ## Checklist for 0.5
 
 - [ ] Drop the argument of every `cleanup` call, and repeat until it returns 0 (section 1).
 - [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
-- [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 3).
+- [ ] Make one `passwordless.attempt` for each submitted form, pass it to `verify`, and keep the attempt of a `VerifyUnanswered` (section 3).
+- [ ] Start one session for each `challenge.verification_id` (section 3).
+- [ ] Run `store_contract` in the tests of a custom store (section 3).
+- [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 4).
