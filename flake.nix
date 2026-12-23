@@ -42,6 +42,7 @@
           settings.formatter.ruff-format.includes = [
             "oracles/*.py"
             "benchmarks/*.py"
+            "test/mail/*.py"
           ];
           programs.nixfmt.enable = true;
           programs.prettier.enable = true;
