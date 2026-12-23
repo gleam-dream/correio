@@ -210,7 +210,7 @@ fn refuse_malformed(
 }
 
 /// Use these descriptions for ordinary logs. Runtime inspection of opaque values
-/// can reveal keys, answers, subjects, and recovery commands.
+/// can reveal answers, subjects, destinations, and recovery commands.
 pub fn describe_issue_error(error: IssueError(a)) -> String {
   case error {
     InvalidMethod(_) | InvalidIssue(_) -> "invalid challenge configuration"
