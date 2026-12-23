@@ -56,32 +56,10 @@ fn configured(
       })
     },
     verify: fn(command) {
-      transaction(db, timeout, fn(connection) {
-        use found <- result.try(find_locked(connection, codec, command.id))
-        case found {
-          None -> Ok(Error(store.Missing))
-          Some(row) -> {
-            use time <- result.try(now(connection, timeout))
-            let #(next, reply) = store.verify_row(row, command, time)
-            use _ <- result.try(save_transition(connection, row, next))
-            Ok(reply)
-          }
-        }
-      })
+      transition(db, codec, timeout, command.id, store.verify_row, command)
     },
     revoke: fn(command) {
-      transaction(db, timeout, fn(connection) {
-        use found <- result.try(find_locked(connection, codec, command.id))
-        case found {
-          None -> Ok(Error(store.Missing))
-          Some(row) -> {
-            use time <- result.try(now(connection, timeout))
-            let #(next, reply) = store.revoke_row(row, command, time)
-            use _ <- result.try(save_transition(connection, row, next))
-            Ok(reply)
-          }
-        }
-      })
+      transition(db, codec, timeout, command.id, store.revoke_row, command)
     },
     cleanup: fn(limit) {
       protect(fn() {
@@ -101,6 +79,29 @@ fn configured(
       })
     },
   )
+}
+
+/// Applies a row transition to the locked challenge `id` in one transaction.
+fn transition(
+  db: pog.Connection,
+  codec: Codec(a),
+  timeout: Int,
+  id: String,
+  apply: fn(store.Row(a), command, Int) ->
+    #(store.Row(a), Result(reply, store.Refusal)),
+  command: command,
+) -> Result(Result(reply, store.Refusal), store.Fault) {
+  use connection <- transaction(db, timeout)
+  use found <- result.try(find_locked(connection, codec, id))
+  case found {
+    None -> Ok(Error(store.Missing))
+    Some(row) -> {
+      use time <- result.try(now(connection, timeout))
+      let #(next, reply) = apply(row, command, time)
+      use _ <- result.try(save_transition(connection, row, next))
+      Ok(reply)
+    }
+  }
 }
 
 /// Idempotent initial schema. Run explicitly during deployment, never per request.
