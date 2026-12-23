@@ -38,7 +38,7 @@ pub type Rule {
   /// A repeated command gets its first answer until retention ends, also after
   /// the challenge expired.
   KeepsCommandIdentities
-  /// A receipt holds the row of the challenge that the command names.
+  /// A receipt holds the terms of the challenge that the command names.
   ReturnsTheRightReceipt
 }
 
@@ -86,8 +86,8 @@ pub fn broken_rules(store: Store(a), subject: a) -> List(Rule) {
 /// Each must report a fault: `Missing` would present no answer as an answer.
 pub fn answers_without_storage(store: Store(a), subject: a) -> List(Command) {
   let rules = rules(60_000)
-  let assert Ok(issue) =
-    challenge.issue_command(
+  let assert Ok(terms) =
+    challenge.terms(
       rules,
       challenge.random_id(),
       subject,
@@ -97,11 +97,11 @@ pub fn answers_without_storage(store: Store(a), subject: a) -> List(Command) {
     )
   [
     #(Now, result.is_ok(store.now())),
-    #(Issue, result.is_ok(store.issue(issue))),
-    #(Verify, result.is_ok(store.verify(asking(rules, issue, answer)))),
+    #(Issue, result.is_ok(store.issue(terms))),
+    #(Verify, result.is_ok(store.verify(asking(rules, terms, answer)))),
     #(
       Revoke,
-      result.is_ok(store.revoke(challenge.revoke_command(rules, issue.id))),
+      result.is_ok(store.revoke(challenge.revoke_command(rules, terms.id))),
     ),
   ]
   |> list.filter_map(fn(command) {
@@ -141,8 +141,8 @@ fn serializes_commands(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
-  use issue <- result.try(issued(store, rules, subject))
-  use replies <- result.map(ask_at_once(store, rules, issue, answer))
+  use terms <- result.try(issued(store, rules, subject))
+  use replies <- result.map(ask_at_once(store, rules, terms, answer))
   list.count(replies, result.is_ok) == 1
   && list.count(replies, fn(reply) { reply == Error(store.Consumed) }) == 23
 }
@@ -152,27 +152,27 @@ fn limits_guesses_at_once(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
-  use issue <- result.try(issued(store, rules, subject))
-  use replies <- result.map(ask_at_once(store, rules, issue, "wrong"))
+  use terms <- result.try(issued(store, rules, subject))
+  use replies <- result.map(ask_at_once(store, rules, terms, "wrong"))
   let count = fn(refusal) {
     list.count(replies, fn(reply) { reply == Error(refusal) })
   }
-  count(store.WrongAnswer) == issue.attempts
-  && count(store.Exhausted) == 24 - issue.attempts
+  count(store.WrongAnswer) == terms.max_attempts
+  && count(store.Exhausted) == 24 - terms.max_attempts
 }
 
 /// The replies to 24 commands that 24 processes send together.
 fn ask_at_once(
   store: Store(a),
   rules: challenge.Config,
-  issue: store.Issue(a),
+  terms: store.Terms(a),
   answer: String,
 ) -> Result(List(Result(store.Receipt(a), store.Refusal)), store.Fault) {
   let replies = process.new_subject()
   let commands = list.repeat(Nil, 24)
   list.each(commands, fn(_) {
     process.spawn(fn() {
-      process.send(replies, store.verify(asking(rules, issue, answer)))
+      process.send(replies, store.verify(asking(rules, terms, answer)))
     })
   })
   list.try_map(commands, fn(_) {
@@ -183,7 +183,7 @@ fn ask_at_once(
 
 fn refuses_after_expiry(
   store: Store(a),
-  unused: #(store.Issue(a), store.Issue(a)),
+  unused: #(store.Terms(a), store.Terms(a)),
 ) -> Result(Bool, store.Fault) {
   let #(one, other) = unused
   let rules = rules(1000)
@@ -217,10 +217,10 @@ fn never_replaces_an_identifier(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
-  use issue <- result.try(issued(store, rules, subject))
-  use _ <- result.try(store.verify(asking(rules, issue, answer)))
-  let again = store.issue(issue)
-  use reply <- result.map(store.verify(asking(rules, issue, answer)))
+  use terms <- result.try(issued(store, rules, subject))
+  use _ <- result.try(store.verify(asking(rules, terms, answer)))
+  let again = store.issue(terms)
+  use reply <- result.map(store.verify(asking(rules, terms, answer)))
   result.is_error(again) && reply == Error(store.Consumed)
 }
 
@@ -229,9 +229,9 @@ fn keeps_command_identities(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(1000)
-  use issue <- result.try(issued(store, rules, subject))
-  let wrong = asking(rules, issue, "wrong")
-  let right = asking(rules, issue, answer)
+  use terms <- result.try(issued(store, rules, subject))
+  let wrong = asking(rules, terms, "wrong")
+  let right = asking(rules, terms, answer)
   use wrong_first <- result.try(store.verify(wrong))
   // Two guesses are allowed, so a repeat that cost one would exhaust them.
   use wrong_again <- result.try(store.verify(wrong))
@@ -258,20 +258,10 @@ fn returns_the_right_receipt(
   use other <- result.try(issued(store, rules, subject))
   use first <- result.try(store.verify(asking(rules, one, answer)))
   use second <- result.map(store.verify(asking(rules, other, answer)))
-  let names = fn(reply, issue) {
-    case reply {
-      Ok(store.Receipt(row:, ..)) ->
-        store.Row(
-          ..row,
-          attempts: row.attempts + list.length(row.failed_commands),
-          status: store.Active,
-          failed_commands: [],
-        )
-        == store.issued(issue)
-      Error(_) -> False
-    }
+  let terms = fn(reply: Result(store.Receipt(a), store.Refusal)) {
+    result.map(reply, fn(receipt) { receipt.terms })
   }
-  names(first, one) && names(second, other)
+  terms(first) == Ok(one) && terms(second) == Ok(other)
 }
 
 fn rules(ttl_ms: Int) -> challenge.Config {
@@ -285,10 +275,10 @@ fn issued(
   store: Store(a),
   rules: challenge.Config,
   subject: a,
-) -> Result(store.Issue(a), store.Fault) {
+) -> Result(store.Terms(a), store.Fault) {
   use now <- result.try(store.now())
-  let assert Ok(issue) =
-    challenge.issue_command(
+  let assert Ok(terms) =
+    challenge.terms(
       rules,
       challenge.random_id(),
       subject,
@@ -296,8 +286,8 @@ fn issued(
       answer,
       now,
     )
-  case store.issue(issue) {
-    Ok(Ok(Nil)) -> Ok(issue)
+  case store.issue(terms) {
+    Ok(Ok(Nil)) -> Ok(terms)
     Ok(Error(store.Full)) -> Error(store.Unavailable)
     Error(fault) -> Error(fault)
   }
@@ -306,13 +296,13 @@ fn issued(
 /// A new command on the challenge, with its own identity.
 fn asking(
   rules: challenge.Config,
-  issue: store.Issue(a),
+  terms: store.Terms(a),
   answer: String,
 ) -> store.Verify {
   let assert Ok(command) =
     challenge.verify_command(
       rules,
-      issue.id,
+      terms.id,
       challenge.random_id(),
       destination,
       answer,

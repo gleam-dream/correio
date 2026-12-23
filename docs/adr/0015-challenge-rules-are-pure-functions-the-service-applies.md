@@ -8,6 +8,9 @@ Status: accepted
 handles below, the row read back by an issue, and the challenge inside
 `passwordless.Issued`.
 
+[ADR 0018](0018-a-row-computes-the-attempts-that-remain.md) splits `store.Row`
+into the issued terms and the progress since.
+
 ## Decision
 
 `correio/challenge` offers the passwordless challenge rules as pure

@@ -4,13 +4,13 @@ Correio 0.5 is a breaking release of the core package and of `correio_postgres`.
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
-## 1. Cleanup takes no limit
+## 1. Cleanup moves to the PostgreSQL adapter
 
 Affects applications that call a store's `cleanup`, and custom stores.
 
-**What changed.** `store.Store.cleanup` is `fn() -> Result(Int, Fault)`. One call removes at most 1000 rows past retention and returns how many it removed.
+**What changed.** `store.Store` has no `cleanup`. `correio_postgres.cleanup(pool, timeout_ms)` removes every row past retention in one call and returns how many. The memory store removes its rows by itself.
 
-**Why.** A limit outside 1 through 1000 returned `Capacity`, the fault for a full store, although only the argument was wrong. No caller needs to choose the batch size.
+**Why.** The caller had to choose a limit and repeat the call until nothing was left. A caller who did not repeat it kept rows that hold email addresses.
 
 **Before.**
 
@@ -21,10 +21,10 @@ let assert Ok(removed) = store.cleanup(100)
 **After.**
 
 ```gleam
-let assert Ok(removed) = store.cleanup()
+let assert Ok(removed) = correio_postgres.cleanup(pool, 5000)
 ```
 
-A caller that repeats until everything is removed stops when the result is 0, not when it is below its former limit. A custom store drops the parameter and removes one batch of at most 1000.
+Drop the loop around the old call. `timeout_ms` bounds each statement, which removes at most 1000 rows. When a statement gives no answer, the result is `CleanupStopped(removed, fault)`: `removed` counts the statements before it, and the last one may have removed up to 1000 more. A custom store drops the `cleanup` field.
 
 ## 2. An SMTP configuration carries its transport in its type
 
@@ -118,7 +118,31 @@ case passwordless.verify(auth, attempt) {
 
 The documentation of `correio/passwordless/store` lists every rule that a store must keep. Run `store_contract.broken_rules` and `store_contract.answers_without_storage` in the tests of the store: each returns an empty list for a sound one.
 
-## 4. The length of an email code is a closed type
+## 4. A row holds the issued terms apart from the progress
+
+Affects custom stores, and applications that store a `store.Row` with their own codec.
+
+**What changed.** `store.Row` is `Row(terms: Terms(a), status: Status, failed_commands: List(String))`. `store.Terms` holds what was issued, and nothing changes it. It replaces `store.Issue`: a store's `issue` receives the terms, and `store.issued(terms)` gives the first row. `store.Receipt` holds `terms` instead of `row`.
+
+**Why.** An issue command had the fields of a row, and a row stored the attempts that remain beside the failed commands that determine them, so the two could disagree.
+
+**Before.**
+
+```gleam
+row.id
+row.attempts
+```
+
+**After.**
+
+```gleam
+row.terms.id
+store.remaining_attempts(row)
+```
+
+`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` reads an old row as `max_attempts: attempts + list.length(failed_commands)`. The PostgreSQL adapter does this, and its table does not change.
+
+## 5. The length of an email code is a closed type
 
 Affects applications that issue email codes with `passwordless.EmailCode` or `challenge.random_code`, and code that matches every `passwordless.IssueError` or `challenge.ConfigError`.
 
@@ -149,13 +173,14 @@ An application that reads the length from its settings maps the number itself, a
 
 ## The adapters
 
-`correio_postgres` changes with this release (sections 1 and 3). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
+`correio_postgres` changes with this release (sections 1, 3, and 4). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
 
 ## Checklist for 0.5
 
-- [ ] Drop the argument of every `cleanup` call, and repeat until it returns 0 (section 1).
+- [ ] Call `correio_postgres.cleanup(pool, timeout_ms)` on a schedule, and drop the loop around the old call (section 1).
 - [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
 - [ ] Make one `passwordless.attempt` for each submitted form, pass it to `verify`, and keep the attempt of a `VerifyUnanswered` (section 3).
 - [ ] Start one session for each `challenge.verification_id` (section 3).
 - [ ] Run `store_contract` in the tests of a custom store (section 3).
-- [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 4).
+- [ ] Read `row.terms` and `store.remaining_attempts(row)` where code reads a stored row (section 4).
+- [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 5).
