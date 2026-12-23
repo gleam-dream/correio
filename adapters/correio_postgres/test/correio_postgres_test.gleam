@@ -387,6 +387,38 @@ pub fn database_codec_mismatch_and_cleanup_test() {
   stop_pool(db.pid)
 }
 
+/// A codec that panics fails the same way each time, so it is a fault for an
+/// operator, never an unknown outcome to recover.
+pub fn a_codec_that_panics_is_incompatible_data_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let assert Ok(issued) =
+    auth.issue(service(db), Account(7), email, auth.MagicLink)
+  let id = challenge.id(issued.challenge)
+  let codec = codec()
+  let encodes =
+    postgres.Codec(..codec, encode: fn(_) { panic as "encode failed" })
+  let decodes =
+    postgres.Codec(..codec, decode: fn(_) { panic as "decode failed" })
+  auth.issue(service_with(db, encodes), Account(8), email, auth.MagicLink)
+  |> should.equal(Error(auth.IssueFailed(store.IncompatibleData)))
+  let broken = service_with(db, decodes)
+  auth.verify(broken, id, email, issued.answer)
+  |> should.equal(Error(auth.VerifyFailed(store.IncompatibleData)))
+  auth.revoke(broken, id)
+  |> should.equal(Error(auth.RevokeFailed(store.IncompatibleData)))
+  // Nothing was consumed, and the pool's one connection still works.
+  let assert Ok(_) = auth.verify(service(db), id, email, issued.answer)
+  stop_pool(db.pid)
+}
+
+fn service_with(
+  db: Pool,
+  codec: postgres.Codec(Account),
+) -> auth.Service(Account) {
+  auth.new(postgres.new(db.name, codec), config())
+}
+
 @external(erlang, "correio_postgres_test_ffi", "database_url")
 fn database_url() -> String
 
