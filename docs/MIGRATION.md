@@ -8,7 +8,7 @@ Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https:/
 
 Affects applications that call a store's `cleanup`, and custom stores.
 
-**What changed.** `store.Store.cleanup` is `fn() -> Result(Int, Fault)`. One call removes at most 1000 rows past retention and returns how many it removed.
+**What changed.** `store.Store.cleanup` is `fn() -> Result(Int, WriteFault)` (section 3 describes `WriteFault`). One call removes at most 1000 rows past retention and returns how many it removed.
 
 **Why.** A limit outside 1 through 1000 returned `Capacity`, the fault for a full store, although only the argument was wrong. No caller needs to choose the batch size.
 

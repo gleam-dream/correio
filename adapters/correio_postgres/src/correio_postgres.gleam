@@ -64,8 +64,10 @@ fn configured(
     },
     cleanup: fn() {
       protect(store.Uncertain, fn() {
+        // The subquery reads the volatile clock once, so the retention index
+        // bounds the scan. A bare clock is compared with every retained row.
         pog.query("with expired as (select id from ecarta_challenges
-          where retain_until_ms <= " <> clock_ms <> "
+          where retain_until_ms <= (select " <> clock_ms <> ")
           order by retain_until_ms limit 1000 for update skip locked)
           delete from ecarta_challenges c using expired e where c.id = e.id")
         |> pog.timeout(timeout)
