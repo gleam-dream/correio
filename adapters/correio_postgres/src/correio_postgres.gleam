@@ -61,21 +61,16 @@ fn configured(
     revoke: fn(command) {
       transition(db, codec, timeout, command.id, store.revoke_row, command)
     },
-    cleanup: fn(limit) {
+    cleanup: fn() {
       protect(fn() {
-        case limit > 0 && limit <= 1000 {
-          False -> Error(store.Capacity)
-          True ->
-            pog.query("with expired as (select id from ecarta_challenges
+        pog.query("with expired as (select id from ecarta_challenges
           where retain_until_ms <= " <> clock_ms <> "
-          order by retain_until_ms limit $1 for update skip locked)
+          order by retain_until_ms limit 1000 for update skip locked)
           delete from ecarta_challenges c using expired e where c.id = e.id")
-            |> pog.parameter(pog.int(limit))
-            |> pog.timeout(timeout)
-            |> pog.execute(db)
-            |> result.map(fn(rows) { rows.count })
-            |> result.map_error(write_fault)
-        }
+        |> pog.timeout(timeout)
+        |> pog.execute(db)
+        |> result.map(fn(rows) { rows.count })
+        |> result.map_error(write_fault)
       })
     },
   )

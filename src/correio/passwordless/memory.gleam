@@ -54,8 +54,7 @@ type Index
 
 const default_cleanup_interval_ms = 60_000
 
-/// Rows one pass of the store's own cleanup removes before it lets waiting
-/// commands run.
+/// Rows one cleanup removes before it lets waiting commands run.
 const cleanup_batch = 1000
 
 /// A store registered under `name` that retains at most `capacity` rows, at
@@ -124,9 +123,7 @@ pub fn supervised(config: Config(a)) -> ChildSpecification(store.Store(a)) {
       config.name,
       state,
       fn(state: State(a)) {
-        let #(state, now) = observe(state)
-        let #(state, removed) =
-          remove_past_retention(state, now, cleanup_batch, 0)
+        let #(state, removed) = remove_batch(state)
         #(state, removed == cleanup_batch)
       },
       config.cleanup_interval_ms,
@@ -185,16 +182,7 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
     revoke: fn(command) {
       transition(name, command.id, store.revoke_row, command)
     },
-    cleanup: fn(limit) {
-      case limit > 0 && limit <= 1000 {
-        False -> Error(store.Capacity)
-        True ->
-          call(name, fn(state: State(a)) {
-            let #(state, now) = observe(state)
-            remove_past_retention(state, now, limit, 0)
-          })
-      }
-    },
+    cleanup: fn() { call(name, remove_batch) },
   )
 }
 
@@ -264,15 +252,18 @@ fn due(state: State(a), index: Index, now: Int) -> Result(store.Row(a), Nil) {
   }
 }
 
+fn remove_batch(state: State(a)) -> #(State(a), Int) {
+  let #(state, now) = observe(state)
+  remove_past_retention(state, now, 0)
+}
+
 fn remove_past_retention(
   state: State(a),
   now: Int,
-  limit: Int,
   removed: Int,
 ) -> #(State(a), Int) {
-  case removed < limit, due(state, state.retentions, now) {
-    True, Ok(row) ->
-      remove_past_retention(remove(state, row), now, limit, removed + 1)
+  case removed < cleanup_batch, due(state, state.retentions, now) {
+    True, Ok(row) -> remove_past_retention(remove(state, row), now, removed + 1)
     _, _ -> #(state, removed)
   }
 }

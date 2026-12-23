@@ -57,10 +57,10 @@ pub fn run(database_url: String) -> Nil {
   assert challenge.subject(evidence) == AccountId(42)
 
   // Terminal rows are retained until validity plus retention have elapsed
-  // (1000 ms + 1 ms here). Run cleanup explicitly; each call removes at most
-  // the given number of eligible rows.
+  // (1000 ms + 1 ms here). Run cleanup explicitly; each call removes one batch
+  // of at most 1000 eligible rows, so repeat it until it returns 0.
   process.sleep(1200)
-  let assert Ok(removed) = store.cleanup(100)
+  let assert Ok(removed) = store.cleanup()
   assert removed >= 1
 
   process.send_exit(pool.pid)
