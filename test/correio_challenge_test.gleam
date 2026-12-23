@@ -69,6 +69,21 @@ fn refusal(
   }
 }
 
+/// The rule both stores apply when an issue command finds its row stored.
+pub fn a_replayed_issue_returns_only_its_own_live_row_test() {
+  let issued = issued()
+  let command = store.Issue(challenge.to_stored(issued), "store-1")
+  let #(attempted, _) = verify(issued, "wrong", "000000", 1005)
+  let #(spent, _) = verify(attempted, "right", answer, 1006)
+  use challenge <- list.each([issued, attempted, spent])
+  let row = challenge.to_stored(challenge)
+  store.replay_issue(row, command, 1109) |> should.equal(Ok(row))
+  store.replay_issue(row, command, 1110)
+  |> should.equal(Error(store.IssueExpired))
+  store.replay_issue(store.Row(..row, subject: Account(8)), command, 1109)
+  |> should.equal(Error(store.IdentityCollision))
+}
+
 pub fn issue_binds_the_caller_supplied_identity_and_time_test() {
   let issued = issued()
   challenge.id(issued) |> should.equal(id)

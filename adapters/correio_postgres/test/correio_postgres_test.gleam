@@ -445,15 +445,19 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
   backing.revoke(store.Revoke(absent, "test", "login"))
   |> should.equal(Error(store.Failed(store.Unavailable)))
   backing.issue(store.Issue(
-    absent,
-    Account(1),
-    "test",
-    "login",
-    email,
-    absent,
-    2,
-    3,
-    5,
+    store.Row(
+      absent,
+      Account(1),
+      "test",
+      "login",
+      email,
+      absent,
+      2,
+      3,
+      5,
+      store.Active,
+      [],
+    ),
     "postgresql",
   ))
   |> should.equal(Error(store.Failed(store.Unavailable)))
