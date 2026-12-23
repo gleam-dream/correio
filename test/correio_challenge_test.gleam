@@ -267,12 +267,18 @@ pub fn invalid_configuration_is_refused_test() {
   let assert Ok(config) = challenge.new("my-app", "login", key)
   challenge.with_policy(config, 0, 2, 100)
   |> should.equal(Error(challenge.InvalidPolicy))
-  challenge.random_code(5) |> should.equal(Error(challenge.InvalidCodeLength))
 }
 
 pub fn randomness_is_a_separate_helper_test() {
-  let assert Ok(code) = challenge.random_code(8)
-  string.length(code) |> should.equal(8)
+  [
+    challenge.SixDigits,
+    challenge.SevenDigits,
+    challenge.EightDigits,
+    challenge.NineDigits,
+    challenge.TenDigits,
+  ]
+  |> list.map(fn(length) { string.length(challenge.random_code(length)) })
+  |> should.equal([6, 7, 8, 9, 10])
   string.length(challenge.random_token()) |> should.equal(43)
   string.length(challenge.random_id()) |> should.equal(43)
   { challenge.random_id() != challenge.random_id() } |> should.be_true
@@ -314,7 +320,12 @@ pub fn the_service_and_the_pure_core_agree_test() {
       |> supervisor.start
     let service = auth.new(memory.store(name), config())
     let assert Ok(served) =
-      auth.issue(service, Account(7), email, auth.EmailCode(6))
+      auth.issue(
+        service,
+        Account(7),
+        email,
+        auth.EmailCode(challenge.SixDigits),
+      )
     let served_id = challenge.id(served.challenge)
     let right = served.answer
     let assert Ok(pure) =

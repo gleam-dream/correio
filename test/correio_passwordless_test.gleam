@@ -6,6 +6,7 @@ import gleam/erlang/process.{type Name, type Pid}
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
+import gleam/string
 import gleeunit/should
 
 type Account {
@@ -167,13 +168,13 @@ pub fn another_purpose_cannot_verify_test() {
   stop(runtime)
 }
 
-pub fn invalid_code_length_stores_nothing_test() {
+pub fn email_code_has_the_requested_length_test() {
   let assert Ok(runtime) = start(1)
   let assert Ok(rules) = challenge.new("app", "login", key)
   let service = auth.new(runtime.store, rules)
-  auth.issue(service, 1, email, auth.EmailCode(5))
-  |> should.equal(Error(auth.InvalidMethod(challenge.InvalidCodeLength)))
-  let assert Ok(_) = auth.issue(service, 1, email, auth.EmailCode(6))
+  let assert Ok(issued) =
+    auth.issue(service, 1, email, auth.EmailCode(challenge.SevenDigits))
+  string.length(issued.answer) |> should.equal(7)
   stop(runtime)
 }
 

@@ -102,7 +102,7 @@ pub fn database_sequential_native_codec_binding_and_reuse_test() {
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let service = service(db)
   let assert Ok(issued) =
-    auth.issue(service, Account(7), email, auth.EmailCode(6))
+    auth.issue(service, Account(7), email, auth.EmailCode(challenge.SixDigits))
   auth.verify(
     service,
     challenge.id(issued.challenge),
