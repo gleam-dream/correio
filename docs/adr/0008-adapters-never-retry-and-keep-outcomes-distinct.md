@@ -2,11 +2,14 @@
 
 <a id="adr-0008"></a>
 
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes the storage
+decision below: the unknown result with a recovery handle.
+
 ## Decision
 
 - No adapter and no library path retries a submission after possible transmission.
 - Accepted, not sent, rejected, and unknown remain separate outcomes. A lost acknowledgement, a malformed successful response, and a server error all report unknown.
-- A storage timeout or missing commit acknowledgement gives no answer instead of a rollback claim. [ADR 0017](0017-a-store-answers-or-gives-no-answer.md) says how the original request is asked again.
+- A storage timeout or missing commit acknowledgement returns an unknown result with a recovery handle for the original command instead of a rollback claim.
 
 ## Rationale
 
