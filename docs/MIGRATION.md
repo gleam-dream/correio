@@ -57,3 +57,42 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
     |> result.map(smtp.sender)
 }
 ```
+
+## 3. The length of an email code is a closed type
+
+Affects applications that issue email codes with `passwordless.EmailCode` or `challenge.random_code`, and code that matches every `passwordless.IssueError` or `challenge.ConfigError`.
+
+**What changed.** `EmailCode` takes a `challenge.CodeLength`: `SixDigits`, `SevenDigits`, `EightDigits`, `NineDigits`, or `TenDigits`. `challenge.random_code` takes the same type and returns a `String`, no longer a `Result`. `passwordless.InvalidMethod` and `challenge.InvalidCodeLength` are gone.
+
+**Why.** Any number compiled, so every issue could fail for a length that the application fixed in its source.
+
+**Before.**
+
+```gleam
+passwordless.issue(auth, account, email, passwordless.EmailCode(6))
+let assert Ok(code) = challenge.random_code(8)
+```
+
+**After.**
+
+```gleam
+passwordless.issue(
+  auth,
+  account,
+  email,
+  passwordless.EmailCode(challenge.SixDigits),
+)
+let code = challenge.random_code(challenge.EightDigits)
+```
+
+An application that reads the length from its settings maps the number itself, and refuses one it does not support when it starts.
+
+## The adapters
+
+`correio_postgres` changes with this release (section 1). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
+
+## Checklist for 0.5
+
+- [ ] Drop the argument of every `cleanup` call, and repeat until it returns 0 (section 1).
+- [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
+- [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 3).
