@@ -117,7 +117,9 @@ pub fn issue(
 /// An attempt to answer challenge `id`. Destination must be the current trusted
 /// application-selected value. Exact comparison is intentional; this module
 /// does not normalize email addresses. Impure: each attempt has a new identity.
-/// Verify it with the same service: another scope, purpose or key refuses it.
+/// Verify it with the same service: another scope or purpose refuses it. It
+/// keeps the verifier it was made with, so a service with another key judges it
+/// as this one would.
 pub fn attempt(
   service: Service(a),
   id: String,

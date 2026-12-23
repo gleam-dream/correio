@@ -4,13 +4,13 @@ Correio 0.5 is a breaking release of the core package and of `correio_postgres`.
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
-## 1. Cleanup takes no limit
+## 1. Cleanup moves to the PostgreSQL adapter
 
 Affects applications that call a store's `cleanup`, and custom stores.
 
-**What changed.** `store.Store.cleanup` is `fn() -> Result(Int, Fault)`. One call removes at most 1000 rows past retention and returns how many it removed.
+**What changed.** `store.Store` has no `cleanup`. `correio_postgres.cleanup(pool, timeout_ms)` removes every row past retention in one call and returns how many. The memory store removes its rows by itself.
 
-**Why.** A limit outside 1 through 1000 returned `Capacity`, the fault for a full store, although only the argument was wrong. No caller needs to choose the batch size.
+**Why.** The caller had to choose a limit and repeat the call until nothing was left. A caller who did not repeat it kept rows that hold email addresses.
 
 **Before.**
 
@@ -21,10 +21,10 @@ let assert Ok(removed) = store.cleanup(100)
 **After.**
 
 ```gleam
-let assert Ok(removed) = store.cleanup()
+let assert Ok(removed) = correio_postgres.cleanup(pool, 5000)
 ```
 
-A caller that repeats until everything is removed stops when the result is 0, not when it is below its former limit. A custom store drops the parameter and removes one batch of at most 1000.
+Drop the loop around the old call. `timeout_ms` bounds each statement, which removes at most 1000 rows. When a statement gives no answer, the result is `CleanupStopped(removed, fault)`: `removed` counts the statements before it, and the last one may have removed up to 1000 more. A custom store drops the `cleanup` field.
 
 ## 2. An SMTP configuration carries its transport in its type
 

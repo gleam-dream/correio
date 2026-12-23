@@ -6,7 +6,7 @@
 //// reply was lost also answers `Missing`, although it may have succeeded.
 ////
 //// The store process removes rows past retention on its own timer, so an
-//// application need not schedule `cleanup`. Capacity still bounds retained
+//// application schedules nothing. Capacity still bounds retained
 //// rows: rate-limit issuance per destination and origin in the application.
 
 import correio/passwordless/store
@@ -163,7 +163,6 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
         store.NoSuchChallenge,
       )
     },
-    cleanup: fn() { call(name, remove_batch) },
   )
 }
 

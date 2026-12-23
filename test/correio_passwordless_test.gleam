@@ -255,6 +255,22 @@ pub fn another_purpose_cannot_verify_test() {
   stop(runtime)
 }
 
+/// The verifier is made with the attempt, so the key that made it decides.
+pub fn an_attempt_keeps_the_key_it_was_made_with_test() {
+  let assert Ok(runtime) = start(1)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rotated) =
+    challenge.new("app", "login", <<"another key of at least 32 bytes":utf8>>)
+  let service = auth.new(runtime.store, rules)
+  let rotated = auth.new(runtime.store, rotated)
+  let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
+  let attempt = auth.attempt(_, issued.id, email, issued.answer)
+  auth.verify(rotated, attempt(rotated))
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  let assert Ok(_) = auth.verify(rotated, attempt(service))
+  stop(runtime)
+}
+
 /// The error carries the attempt, and an application may print either. Neither
 /// the printed form nor the whole term contains the answer.
 pub fn an_unanswered_attempt_does_not_hold_the_answer_test() {
@@ -320,37 +336,6 @@ fn increment(clock: Clock) -> Int
 
 @external(erlang, "correio_auth_test_ffi", "parallel")
 fn parallel(count: Int, function: fn() -> a) -> List(a)
-
-pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
-  let clock = clock_new(1000)
-  let assert Ok(runtime) = start_with_clock(1001, fn() { clock_get(clock) })
-  let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(runtime.store, rules)
-  list.repeat(Nil, 1001)
-  |> list.each(fn(_) {
-    let assert Ok(_) = auth.issue(service, Account(1), email, auth.MagicLink)
-  })
-  clock_set(clock, 1030)
-  runtime.store.cleanup() |> should.equal(Ok(1000))
-  runtime.store.cleanup() |> should.equal(Ok(1))
-  runtime.store.cleanup() |> should.equal(Ok(0))
-  stop(runtime)
-}
-
-pub fn cleanup_removes_a_row_when_its_retention_ends_test() {
-  let clock = clock_new(1000)
-  let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
-  let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(runtime.store, rules)
-  let assert Ok(_) = auth.issue(service, Account(7), email, auth.MagicLink)
-  clock_set(clock, 1029)
-  runtime.store.cleanup() |> should.equal(Ok(0))
-  clock_set(clock, 1030)
-  runtime.store.cleanup() |> should.equal(Ok(1))
-  stop(runtime)
-}
 
 pub fn observed_expiry_cannot_be_reversed_by_clock_rollback_test() {
   let clock = clock_new(1000)

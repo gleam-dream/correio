@@ -62,7 +62,6 @@ pub fn the_check_finds_a_hidden_fault_test() {
       issue: fn(_) { Error(store.Unavailable) },
       verify: fn(_) { Ok(Error(store.Missing)) },
       revoke: fn(_) { Ok(Error(store.NoSuchChallenge)) },
-      cleanup: fn() { Error(store.Unavailable) },
     )
   assert contract.answers_without_storage(hiding, "7")
     == [contract.Verify, contract.Revoke]
@@ -174,7 +173,6 @@ fn custom(flaw: Flaw) -> store.Store(String) {
         #(dict.insert(rows, command.id, next), Ok(reply))
       })
     },
-    cleanup: fn() { Ok(0) },
   )
 }
 
