@@ -12,6 +12,7 @@ import correio_postgres
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http/request as http_request
+import gleam/http/response.{type Response}
 import gleam/int
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
@@ -47,19 +48,24 @@ fn start_with_store(
   decorate: fn(store.Store(identity.AccountId)) ->
     store.Store(identity.AccountId),
 ) -> Fixture {
-  start_configured(decorate, False)
+  start_launched(decorate, demo.start)
 }
 
-fn start_configured(
-  decorate: fn(store.Store(identity.AccountId)) ->
-    store.Store(identity.AccountId),
-  expose_mailbox: Bool,
-) -> Fixture {
-  start_launched(decorate, fn(service) {
-    case expose_mailbox {
-      True -> demo.start_with_mailbox(service)
-      False -> demo.start(service)
-    }
+fn start_with_mailbox() -> Fixture {
+  start_launched(fn(store) { store }, demo.start_with_mailbox)
+}
+
+/// A store that commits the first verification and loses its acknowledgement.
+fn start_losing_first_verify() -> Fixture {
+  let count = new_counter()
+  start_with_store(fn(backing) {
+    store.Store(..backing, verify: fn(command) {
+      let reply = backing.verify(command)
+      case increment(count) == 1 {
+        True -> Error(store.Unknown)
+        False -> reply
+      }
+    })
   })
 }
 
@@ -99,11 +105,11 @@ fn stop(fixture: Fixture) {
   stop_pool(fixture.pool)
 }
 
-fn header(response: demo.Response, name: String) -> String {
+fn header(response: Response(String), name: String) -> String {
   list.key_find(response.headers, name) |> result.unwrap("")
 }
 
-fn set_cookie(response: demo.Response) -> String {
+fn set_cookie(response: Response(String)) -> String {
   header(response, "set-cookie")
   |> string.split(";")
   |> list.first
@@ -115,7 +121,7 @@ fn post(
   target: String,
   cookie: String,
   body: String,
-) -> demo.Response {
+) -> Response(String) {
   request(
     demo.port(app),
     "POST",
@@ -125,7 +131,7 @@ fn post(
   )
 }
 
-fn get(app: demo.Demo, target: String, cookie: String) -> demo.Response {
+fn get(app: demo.Demo, target: String, cookie: String) -> Response(String) {
   request(demo.port(app), "GET", target, [#("cookie", cookie)], "")
 }
 
@@ -174,7 +180,7 @@ fn last_mail(app: demo.Demo) -> String {
   }
 }
 
-fn csrf(page: demo.Response) -> String {
+fn csrf(page: Response(String)) -> String {
   let assert [_, after] = string.split(page.body, "name=csrf value=")
   let assert [value, ..] = string.split(after, ">")
   value
@@ -191,6 +197,33 @@ fn link(app: demo.Demo) -> #(String, String) {
   let browser = set_cookie(issued)
   let target = last_mail(app) |> string.replace(demo.origin(app), "")
   #(browser, target)
+}
+
+/// The stored status of a challenge, read without the service.
+fn statuses(fixture: Fixture, id: String) -> List(String) {
+  let assert Ok(rows) =
+    pog.query("select status from ecarta_challenges where id=$1")
+    |> pog.parameter(pog.text(id))
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(fixture.db)
+  rows.rows
+}
+
+/// Requests an emailed code and returns its challenge, code, and page target.
+fn code(app: demo.Demo) -> #(String, String, String) {
+  post(app, "/issue", "", "email=alice@example.com&mode=code").status
+  |> should.equal(202)
+  let assert [id_line, code_line, url] = string.split(last_mail(app), "\n")
+  #(
+    string.replace(id_line, "Challenge: ", ""),
+    string.replace(code_line, "Code: ", ""),
+    string.replace(url, demo.origin(app), ""),
+  )
+}
+
+fn answer(target: String) -> String {
+  let assert [_, answer] = string.split(target, "&answer=")
+  answer
 }
 
 fn pending_id(target: String) -> String {
@@ -214,12 +247,7 @@ pub fn http_link_get_never_consumes_and_post_rotates_session_test() {
   landing.status |> should.equal(303)
   header(landing, "location") |> should.equal("/confirm")
   header(landing, "referrer-policy") |> should.equal("no-referrer")
-  let assert Ok(rows) =
-    pog.query("select status from ecarta_challenges where id=$1")
-    |> pog.parameter(pog.text(pending_id(target)))
-    |> pog.returning(decode.at([0], decode.string))
-    |> pog.execute(fixture.db)
-  rows.rows |> should.equal(["active"])
+  statuses(fixture, pending_id(target)) |> should.equal(["active"])
   let page = get(app, "/confirm", browser)
   page.body |> string.contains("answer=") |> should.be_false
   let token = csrf(page)
@@ -248,8 +276,12 @@ pub fn http_link_get_never_consumes_and_post_rotates_session_test() {
   get(app, "/session", session).status |> should.equal(200)
   get(app, "/session", "session=fixed-attacker-value").status
   |> should.equal(401)
-  let assert [_, answer] = string.split(target, "&answer=")
-  auth.verify(fixture.service, pending_id(target), "alice@example.com", answer)
+  auth.verify(
+    fixture.service,
+    pending_id(target),
+    "alice@example.com",
+    answer(target),
+  )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop(fixture)
 }
@@ -299,13 +331,12 @@ pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
   { known < slow_ms / 2 } |> should.be_true
   { unknown < slow_ms / 2 } |> should.be_true
   let target = last_mail(app)
-  let assert [_, answer] = string.split(target, "&answer=")
   let assert Ok(_) =
     auth.verify(
       fixture.service,
       pending_id(target),
       "alice@example.com",
-      answer,
+      answer(target),
     )
   stop(fixture)
 }
@@ -382,12 +413,8 @@ pub fn http_session_publication_recovers_without_second_verification_test() {
 pub fn http_cross_device_code_and_changed_account_policy_test() {
   let fixture = start()
   let app = fixture.demo
-  post(app, "/issue", "", "email=alice@example.com&mode=code").status
-  |> should.equal(202)
-  let assert [id_line, code_line, url] = string.split(last_mail(app), "\n")
-  let id = string.replace(id_line, "Challenge: ", "")
-  let answer = string.replace(code_line, "Code: ", "")
-  let page = get(app, string.replace(url, demo.origin(app), ""), "")
+  let #(id, answer, target) = code(app)
+  let page = get(app, target, "")
   page.status |> should.equal(200)
   post(
     app,
@@ -421,16 +448,12 @@ fn request(
   target: String,
   headers: List(#(String, String)),
   body: String,
-) -> demo.Response
+) -> Response(String)
 
 pub fn http_code_identifier_cannot_copy_verified_browser_authority_test() {
   let fixture = start()
   let app = fixture.demo
-  post(app, "/issue", "", "email=alice@example.com&mode=code").status
-  |> should.equal(202)
-  let assert [_, code_line, url] = string.split(last_mail(app), "\n")
-  let answer = string.replace(code_line, "Code: ", "")
-  let target = string.replace(url, demo.origin(app), "")
+  let #(_, answer, target) = code(app)
   let first = get(app, target, "")
   // Exercise the dangerous state: consumption succeeded but publication failed.
   demo.fail_next_publication(app) |> should.equal(Ok(Nil))
@@ -467,17 +490,7 @@ pub fn http_code_identifier_cannot_copy_verified_browser_authority_test() {
 }
 
 pub fn http_uncertain_verification_recovers_original_command_for_same_browser_test() {
-  let count = new_counter()
-  let fixture =
-    start_with_store(fn(backing) {
-      store.Store(..backing, verify: fn(command) {
-        let reply = backing.verify(command)
-        case increment(count) == 1 {
-          True -> Error(store.Unknown)
-          False -> reply
-        }
-      })
-    })
+  let fixture = start_losing_first_verify()
   let app = fixture.demo
   let #(browser, target) = link(app)
   get(app, target, browser).status |> should.equal(303)
@@ -553,7 +566,7 @@ fn socket_closed(socket: Socket) -> Bool
 fn port_closed(port: Int) -> Bool
 
 pub fn run_real_browser() {
-  let fixture = start_configured(fn(store) { store }, True)
+  let fixture = start_with_mailbox()
   let app = fixture.demo
   browser_run(
     demo.origin(app),
@@ -584,15 +597,7 @@ pub fn run_real_browser() {
         capture.send(demo.mail_capture(app), mail)
       link
     },
-    fn() {
-      let id = pending_id(last_mail(app))
-      let assert Ok(rows) =
-        pog.query("select status from ecarta_challenges where id=$1")
-        |> pog.parameter(pog.text(id))
-        |> pog.returning(decode.at([0], decode.string))
-        |> pog.execute(fixture.db)
-      rows.rows == ["active"]
-    },
+    fn() { statuses(fixture, pending_id(last_mail(app))) == ["active"] },
   )
   |> should.equal(Ok(Nil))
   stop(fixture)
@@ -606,23 +611,10 @@ fn browser_run(
 ) -> Result(Nil, Nil)
 
 pub fn http_wrong_code_unknown_receipt_does_not_pin_future_answers_test() {
-  let count = new_counter()
-  let fixture =
-    start_with_store(fn(backing) {
-      store.Store(..backing, verify: fn(command) {
-        let reply = backing.verify(command)
-        case increment(count) == 1 {
-          True -> Error(store.Unknown)
-          False -> reply
-        }
-      })
-    })
+  let fixture = start_losing_first_verify()
   let app = fixture.demo
-  post(app, "/issue", "", "email=alice@example.com&mode=code").status
-  |> should.equal(202)
-  let assert [_, code_line, url] = string.split(last_mail(app), "\n")
-  let answer = string.replace(code_line, "Code: ", "")
-  let page = get(app, string.replace(url, demo.origin(app), ""), "")
+  let #(_, answer, target) = code(app)
+  let page = get(app, target, "")
   let cookie = set_cookie(page)
   let csrf = "csrf=" <> csrf(page)
   post(app, "/confirm", cookie, csrf <> "&answer=wrong").status
@@ -640,7 +632,7 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
   let normal = start()
   get(normal.demo, "/dev/mailbox", "").status |> should.equal(404)
   stop(normal)
-  let fixture = start_configured(fn(store) { store }, True)
+  let fixture = start_with_mailbox()
   let app = fixture.demo
   let assert Ok(reader) = address.parse("alice@EXAMPLE.COM")
   let assert Ok(checkpoint) = capture.checkpoint(demo.mail_capture(app))
@@ -656,14 +648,13 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
   detail.body |> string.contains("alice@example.com") |> should.be_true
   post(app, "/dev/mailbox/1", "", "").status |> should.equal(405)
   let target = last_mail(app)
-  let assert [_, answer] = string.split(target, "&answer=")
   // Inspecting both UI pages did not consume the challenge.
   let assert Ok(_) =
     auth.verify(
       fixture.service,
       pending_id(target),
       "alice@example.com",
-      answer,
+      answer(target),
     )
   stop(fixture)
 }

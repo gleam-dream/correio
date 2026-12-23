@@ -71,8 +71,8 @@ pub fn run() -> Nil {
   assert first.bytes == again.bytes
   assert first.message_id == "<order-42@example.com>"
 
-  // The envelope sender is distinct from the visible From. Cc and Bcc
-  // recipients appear in the envelope, never in the visible headers.
+  // The envelope sender is distinct from the visible From. Every recipient
+  // appears in the envelope; Bcc recipients never appear in the headers.
   let #(envelope_sender, recipients) = message.envelope(mail)
   assert address.email(envelope_sender) == "bounces@example.com"
   assert list.map(recipients, address.email)
