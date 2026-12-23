@@ -55,7 +55,7 @@ pub fn run() -> Nil {
       auth,
       AccountId(42),
       "alice@example.com",
-      passwordless.EmailCode(8),
+      passwordless.EmailCode(challenge.EightDigits),
     )
   let id = challenge.id(issued.challenge)
   let answer = issued.answer

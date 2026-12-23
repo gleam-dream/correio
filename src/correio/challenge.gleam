@@ -68,7 +68,15 @@ pub type ConfigError {
   InvalidBinding
   WeakKey
   InvalidPolicy
-  InvalidCodeLength
+}
+
+/// The length of an email code.
+pub type CodeLength {
+  SixDigits
+  SevenDigits
+  EightDigits
+  NineDigits
+  TenDigits
 }
 
 /// Why a stored challenge was refused.
@@ -339,12 +347,15 @@ pub fn random_token() -> String {
   random_bytes_token()
 }
 
-/// Impure: an unbiased email code of 6 through 10 digits.
-pub fn random_code(digits: Int) -> Result(String, ConfigError) {
-  case digits >= 6 && digits <= 10 {
-    True -> Ok(random_digits(digits))
-    False -> Error(InvalidCodeLength)
-  }
+/// Impure: an unbiased email code.
+pub fn random_code(length: CodeLength) -> String {
+  random_digits(case length {
+    SixDigits -> 6
+    SevenDigits -> 7
+    EightDigits -> 8
+    NineDigits -> 9
+    TenDigits -> 10
+  })
 }
 
 // Below the public surface: what `correio/passwordless` needs to apply these

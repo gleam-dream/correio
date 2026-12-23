@@ -164,7 +164,7 @@ let assert Ok(config) = challenge.with_policy(config, 60_000, 3, 3_600_000)
 
 // The runtime names the challenge; the answer is generated here, but it may
 // be derived as long as it carries enough randomness.
-let assert Ok(code) = challenge.random_code(8)
+let code = challenge.random_code(challenge.EightDigits)
 let assert Ok(issued) =
   challenge.issue(
     config,

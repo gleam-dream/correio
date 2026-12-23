@@ -20,7 +20,7 @@ pub opaque type Service(a) {
 /// How the service generates the answer.
 pub type Method {
   MagicLink
-  EmailCode(digits: Int)
+  EmailCode(length: challenge.CodeLength)
 }
 
 /// An issued challenge with what the application needs to deliver it.
@@ -56,8 +56,6 @@ pub opaque type RevokeRecovery(a) {
 }
 
 pub type IssueError(a) {
-  /// The method asks for a code length outside 6 through 10 digits.
-  InvalidMethod(challenge.ConfigError)
   /// `challenge.issue` refused the input.
   InvalidIssue(challenge.IssueError)
   IssueFailed(store.Fault)
@@ -90,11 +88,10 @@ pub fn issue(
   destination: String,
   method: Method,
 ) -> Result(Issued(a), IssueError(a)) {
-  use answer <- result.try(case method {
-    MagicLink -> Ok(challenge.random_token())
-    EmailCode(digits) ->
-      challenge.random_code(digits) |> result.map_error(InvalidMethod)
-  })
+  let answer = case method {
+    MagicLink -> challenge.random_token()
+    EmailCode(length) -> challenge.random_code(length)
+  }
   use instant <- result.try(
     service.store.now() |> result.map_error(IssueFailed),
   )
@@ -200,7 +197,7 @@ fn refuse_malformed(
 /// can reveal keys, answers, subjects, and recovery commands.
 pub fn describe_issue_error(error: IssueError(a)) -> String {
   case error {
-    InvalidMethod(_) | InvalidIssue(_) -> "invalid challenge configuration"
+    InvalidIssue(_) -> "invalid challenge configuration"
     IssueFailed(reason) -> describe_fault(reason)
     IssueUnknown(_) ->
       "challenge issuance outcome unknown; retain recovery handle"
