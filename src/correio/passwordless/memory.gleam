@@ -150,27 +150,19 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
         let #(state, now) = observe(state)
         case
           command.incarnation == state.incarnation,
-          dict.get(state.rows, command.id)
+          dict.get(state.rows, command.row.id)
         {
           // Stamped before a restart: the row it may have written is lost.
           False, _ -> #(state, Error(store.IssueExpired))
-          True, Ok(row) ->
-            case store.same_issue(row, command), now < row.retain_until {
-              False, _ -> #(state, Error(store.IdentityCollision))
-              True, False -> #(state, Error(store.IssueExpired))
-              True, True -> #(state, Ok(row))
-            }
+          True, Ok(row) -> #(state, store.replay_issue(row, command, now))
           True, Error(_) ->
-            case now >= command.expires_at {
+            case now >= command.row.expires_at {
               True -> #(state, Error(store.IssueExpired))
               False -> {
                 let state = make_room(state, now)
                 case dict.size(state.rows) >= state.capacity {
                   True -> #(state, Error(store.Capacity))
-                  False -> {
-                    let row = store.issued(command)
-                    #(insert(state, row), Ok(row))
-                  }
+                  False -> #(insert(state, command.row), Ok(command.row))
                 }
               }
             }

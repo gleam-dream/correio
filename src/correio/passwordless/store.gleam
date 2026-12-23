@@ -68,19 +68,10 @@ pub type Instant {
   Instant(milliseconds: Int, incarnation: String)
 }
 
+/// The row to insert, active and with its full attempt budget, and the
+/// incarnation of the store whose clock dated it.
 pub type Issue(a) {
-  Issue(
-    id: String,
-    subject: a,
-    scope: String,
-    purpose: String,
-    destination: String,
-    verifier: String,
-    expires_at: Int,
-    retain_until: Int,
-    attempts: Int,
-    incarnation: String,
-  )
+  Issue(row: Row(a), incarnation: String)
 }
 
 pub type Verify {
@@ -111,22 +102,6 @@ pub type Store(a) {
     /// Removes one batch of rows past retention, at most 1000, and returns how
     /// many it removed. Repeat until it returns 0 to remove them all.
     cleanup: fn() -> Result(Int, WriteFault),
-  )
-}
-
-pub fn issued(command: Issue(a)) -> Row(a) {
-  Row(
-    command.id,
-    command.subject,
-    command.scope,
-    command.purpose,
-    command.destination,
-    command.verifier,
-    command.expires_at,
-    command.retain_until,
-    command.attempts,
-    Active,
-    [],
   )
 }
 
@@ -230,15 +205,24 @@ pub fn revoke_row(
 @external(erlang, "correio_auth_ffi", "constant_equal")
 fn constant_equal(a: String, b: String) -> Bool
 
-/// Issue replay must match its immutable command, including native subject.
-pub fn same_issue(row: Row(a), command: Issue(a)) -> Bool {
-  row.id == command.id
-  && row.subject == command.subject
-  && row.scope == command.scope
-  && row.purpose == command.purpose
-  && row.destination == command.destination
-  && row.verifier == command.verifier
-  && row.expires_at == command.expires_at
-  && row.retain_until == command.retain_until
-  && row.attempts + list.length(row.failed_commands) == command.attempts
+/// The answer to an issue command whose row the store already holds. Read `now`
+/// while holding row authority. The command recovers its own row, whatever
+/// attempts or settlement the row has recorded since, until retention ends.
+pub fn replay_issue(
+  row: Row(a),
+  command: Issue(a),
+  now: Int,
+) -> Result(Row(a), Fault) {
+  case same_issue(row, command), now < row.retain_until {
+    False, _ -> Error(IdentityCollision)
+    True, False -> Error(IssueExpired)
+    True, True -> Ok(row)
+  }
+}
+
+/// The stored row without what verification and revocation recorded on it is
+/// the row that was issued, including its native subject.
+fn same_issue(row: Row(a), command: Issue(a)) -> Bool {
+  let attempts = row.attempts + list.length(row.failed_commands)
+  Row(..row, attempts:, status: Active, failed_commands: []) == command.row
 }

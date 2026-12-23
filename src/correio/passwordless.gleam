@@ -109,20 +109,7 @@ pub fn issue(
     )
     |> result.map_error(InvalidIssue),
   )
-  let row = challenge.to_stored(issued)
-  let command =
-    store.Issue(
-      id: row.id,
-      subject: row.subject,
-      scope: row.scope,
-      purpose: row.purpose,
-      destination: row.destination,
-      verifier: row.verifier,
-      expires_at: row.expires_at,
-      retain_until: row.retain_until,
-      attempts: row.attempts,
-      incarnation: instant.incarnation,
-    )
+  let command = store.Issue(challenge.to_stored(issued), instant.incarnation)
   recover_issue(IssueRecovery(service, command, answer, instant.milliseconds))
 }
 

@@ -166,34 +166,30 @@ fn issue(
   timeout: Int,
   command: store.Issue(a),
 ) -> Result(store.Row(a), store.Fault) {
+  let row = command.row
   use _ <- result.try(
     pog.query("insert into ecarta_challenges
     (id, subject, scope, purpose, destination, verifier, expires_at_ms, retain_until_ms, attempts, status)
     select $1,$2,$3,$4,$5,$6,$7,$8,$9,'active'
     where " <> clock_ms <> " < $7
     on conflict (id) do nothing")
-    |> pog.parameter(pog.text(command.id))
-    |> pog.parameter(pog.text(codec.encode(command.subject)))
-    |> pog.parameter(pog.text(command.scope))
-    |> pog.parameter(pog.text(command.purpose))
-    |> pog.parameter(pog.text(command.destination))
-    |> pog.parameter(pog.text(command.verifier))
-    |> pog.parameter(pog.int(command.expires_at))
-    |> pog.parameter(pog.int(command.retain_until))
-    |> pog.parameter(pog.int(command.attempts))
+    |> pog.parameter(pog.text(row.id))
+    |> pog.parameter(pog.text(codec.encode(row.subject)))
+    |> pog.parameter(pog.text(row.scope))
+    |> pog.parameter(pog.text(row.purpose))
+    |> pog.parameter(pog.text(row.destination))
+    |> pog.parameter(pog.text(row.verifier))
+    |> pog.parameter(pog.int(row.expires_at))
+    |> pog.parameter(pog.int(row.retain_until))
+    |> pog.parameter(pog.int(row.attempts))
     |> pog.execute(db)
     |> result.map_error(refused),
   )
-  use found <- result.try(find_locked(db, codec, command.id))
+  use found <- result.try(find_locked(db, codec, row.id))
   use time <- result.try(now(db, timeout))
   case found {
     None -> Error(store.IssueExpired)
-    Some(row) ->
-      case store.same_issue(row, command), time < row.retain_until {
-        False, _ -> Error(store.IdentityCollision)
-        True, False -> Error(store.IssueExpired)
-        True, True -> Ok(row)
-      }
+    Some(stored) -> store.replay_issue(stored, command, time)
   }
 }
 

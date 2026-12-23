@@ -92,6 +92,37 @@ store.Store(..inner, verify: fn(command) {
 
 Delete any arm that matches `store.Unknown` inside `IssueFailed`, `VerifyFailed`, or `RevokeFailed`. No such value exists.
 
+## 4. An issue command holds its row, and the store module answers a replay
+
+Affects custom stores and tests that build a `store.Issue`. Applications that use `correio/passwordless` with a store from Correio do not change.
+
+**What changed.** `store.Issue` is `Issue(row: Row(a), incarnation: String)`. `store.issued` is gone, because the command holds the row to insert. `store.replay_issue(row, command, now)` replaces the public `store.same_issue` and the retention check around it.
+
+**Why.** `Issue` repeated nine fields of `Row`, and both stores wrote the same replay rule.
+
+**Before.**
+
+```gleam
+case find(command.id) {
+  Error(Nil) -> insert(store.issued(command))
+  Ok(row) ->
+    case store.same_issue(row, command), now < row.retain_until {
+      False, _ -> Error(store.IdentityCollision)
+      True, False -> Error(store.IssueExpired)
+      True, True -> Ok(row)
+    }
+}
+```
+
+**After.**
+
+```gleam
+case find(command.row.id) {
+  Error(Nil) -> insert(command.row)
+  Ok(row) -> store.replay_issue(row, command, now)
+}
+```
+
 ## The adapters
 
-`correio_postgres` changes with this release (sections 1 and 3). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
+`correio_postgres` changes with this release (sections 1, 3, and 4). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
