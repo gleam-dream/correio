@@ -4,7 +4,7 @@
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
 [![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
 
-> This adapter accepts Correio 0.2 through 0.4; upgrading from Correio 0.3, see [section 4 of the migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md#4-the-adapters).
+> This adapter accepts Correio 0.2 through 0.4; upgrading from Correio 0.3, see [section 4 of the migration guide](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md#4-the-adapters).
 
 Atomic challenge storage through a caller-owned named Pog pool. Semantics, limits, and recovery rules are specified in the [passwordless design](../../docs/design/design-layer.pdf).
 
@@ -27,7 +27,7 @@ Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git 
 
 - Construct the store with `new(pool, codec)`, where `pool` is a `process.Name(pog.Message)` and `Codec(a)` serializes the application's native subject type. `with_timeout(pool, codec, milliseconds)` sets a 1–60000 ms query timeout; the default is five seconds.
 - Call `migrate` explicitly during deployment. Authentication requests never run migrations.
-- Call the returned store's `cleanup(limit)` explicitly to delete eligible terminal rows.
+- Call the returned store's `cleanup()` explicitly to delete rows past retention. Each call removes at most 1000; repeat until it returns 0.
 - A timeout or missing commit acknowledgement returns `Unknown`. Retain the opaque recovery handle and recover through the same store.
 - A pool with no available connection returns `Unavailable`: no statement ran, so there is nothing to recover. A statement the server refused inside a transaction that it then rolled back returns `IncompatibleData` (a missing table, a constraint or data error) or `Unavailable` (lock, resource, and cancellation errors).
 
