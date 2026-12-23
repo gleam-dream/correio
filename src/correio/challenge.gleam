@@ -107,6 +107,11 @@ pub opaque type Verified(a) {
   Verified(receipt: store.Receipt(a))
 }
 
+const most_attempts = 100
+
+/// 30 days.
+const max_retention_ms = 2_592_000_000
+
 /// The key must contain 32 through 4096 cryptographically random bytes. Scope
 /// and purpose are nonempty, at most 320 bytes, and exclude null and line
 /// breaks. The default policy is ten minutes of validity, five wrong answers,
@@ -118,7 +123,9 @@ pub fn new(
 ) -> Result(Config, ConfigError) {
   case
     valid_binding(scope) && valid_binding(purpose),
-    bit_size(key) >= 256 && bit_size(key) <= 32_768 && bit_size(key) % 8 == 0
+    bit_array.byte_size(key) >= 32
+    && bit_array.byte_size(key) <= 4096
+    && bit_array.bit_size(key) % 8 == 0
   {
     False, _ -> Error(InvalidBinding)
     _, False -> Error(WeakKey)
@@ -137,9 +144,9 @@ pub fn with_policy(
     ttl_ms > 0
     && ttl_ms <= 86_400_000
     && max_attempts > 0
-    && max_attempts <= 100
+    && max_attempts <= most_attempts
     && retention_ms > 0
-    && retention_ms <= 2_592_000_000
+    && retention_ms <= max_retention_ms
   {
     True -> Ok(Config(..config, ttl_ms:, attempts: max_attempts, retention_ms:))
     False -> Error(InvalidPolicy)
@@ -185,11 +192,12 @@ pub fn issue(
   }
 }
 
-/// Checks an answer against the trusted current destination. The secret is
-/// proven in constant time before any state is disclosed: a wrong answer to
+/// Checks an answer against the trusted current destination. The answer is
+/// compared in constant time before the state is examined: a wrong answer to
 /// a consumed, revoked, or expired challenge is refused as `WrongAnswer` and
 /// changes nothing. A wrong answer on an active challenge spends one attempt;
-/// a right one consumes it. A retry of the consuming command returns the
+/// a right one consumes it, and either is refused as `Exhausted` once no
+/// attempt is left. A retry of the consuming command returns the
 /// original receipt while retention lasts.
 ///
 /// Store the returned challenge atomically with acting on the result.
@@ -247,7 +255,7 @@ pub fn from_stored(
   let attempts_ok =
     stored.attempts >= 0
     && stored.attempts + list.length(stored.failed_commands) >= 1
-    && stored.attempts + list.length(stored.failed_commands) <= 100
+    && stored.attempts + list.length(stored.failed_commands) <= most_attempts
     && list.all(stored.failed_commands, valid_binding)
     && list.length(list.unique(stored.failed_commands))
     == list.length(stored.failed_commands)
@@ -267,7 +275,7 @@ pub fn from_stored(
         valid_binding(stored.destination),
         valid_verifier(stored.verifier),
         stored.expires_at < stored.retain_until
-        && stored.retain_until - stored.expires_at <= 2_592_000_000,
+        && stored.retain_until - stored.expires_at <= max_retention_ms,
         attempts_ok,
         status_ok
       {
@@ -432,6 +440,3 @@ fn random_digits(digits: Int) -> String
 
 @external(erlang, "correio_auth_ffi", "keyed_verifier")
 fn keyed_verifier(key: BitArray, fields: List(String)) -> String
-
-@external(erlang, "erlang", "bit_size")
-fn bit_size(value: BitArray) -> Int
