@@ -55,10 +55,10 @@ pub fn run(database_url: String) -> Nil {
   assert challenge.subject(evidence) == AccountId(42)
 
   // Terminal rows are retained until validity plus retention have elapsed
-  // (1000 ms + 1 ms here). Run cleanup explicitly; each call removes one batch
-  // of at most 1000 eligible rows, so repeat it until it returns 0.
+  // (1000 ms + 1 ms here). Run cleanup on a schedule: one call removes every
+  // row past retention, with at most five seconds for each statement.
   process.sleep(1200)
-  let assert Ok(removed) = store.cleanup()
+  let assert Ok(removed) = correio_postgres.cleanup(name, 5000)
   assert removed >= 1
 
   process.send_exit(pool.pid)

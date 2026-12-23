@@ -119,9 +119,6 @@ pub type Store(a) {
     issue: fn(Issue(a)) -> Result(Result(Nil, Full), Fault),
     verify: fn(Verify) -> Result(Result(Receipt(a), Refusal), Fault),
     revoke: fn(Revoke) -> Result(Result(Nil, RevokeRefusal), Fault),
-    /// Removes one batch of rows past retention, at most 1000, and returns how
-    /// many it removed. Repeat until it returns 0 to remove them all.
-    cleanup: fn() -> Result(Int, Fault),
   )
 }
 

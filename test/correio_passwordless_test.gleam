@@ -321,37 +321,6 @@ fn increment(clock: Clock) -> Int
 @external(erlang, "correio_auth_test_ffi", "parallel")
 fn parallel(count: Int, function: fn() -> a) -> List(a)
 
-pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
-  let clock = clock_new(1000)
-  let assert Ok(runtime) = start_with_clock(1001, fn() { clock_get(clock) })
-  let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(runtime.store, rules)
-  list.repeat(Nil, 1001)
-  |> list.each(fn(_) {
-    let assert Ok(_) = auth.issue(service, Account(1), email, auth.MagicLink)
-  })
-  clock_set(clock, 1030)
-  runtime.store.cleanup() |> should.equal(Ok(1000))
-  runtime.store.cleanup() |> should.equal(Ok(1))
-  runtime.store.cleanup() |> should.equal(Ok(0))
-  stop(runtime)
-}
-
-pub fn cleanup_removes_a_row_when_its_retention_ends_test() {
-  let clock = clock_new(1000)
-  let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
-  let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(runtime.store, rules)
-  let assert Ok(_) = auth.issue(service, Account(7), email, auth.MagicLink)
-  clock_set(clock, 1029)
-  runtime.store.cleanup() |> should.equal(Ok(0))
-  clock_set(clock, 1030)
-  runtime.store.cleanup() |> should.equal(Ok(1))
-  stop(runtime)
-}
-
 pub fn observed_expiry_cannot_be_reversed_by_clock_rollback_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(10, fn() { clock_get(clock) })
