@@ -49,38 +49,42 @@ handle_info(_, State) -> {noreply, State}.
 accept(Listen, State) ->
   case gen_tcp:accept(Listen) of
     {ok, Socket} ->
-      Response = case read_request(Socket) of
+      %% This process also accepts connections, so whatever a request holds, it
+      %% is answered here and never ends the listener.
+      Response = try read_request(Socket) of
         {ok, Request} -> try gen_server:call(State, {request, Request}, 15000) catch _:_ -> {response, 503, [], <<"Unavailable">>} end;
         {error, _} -> {response, 400, [], <<"Bad request">>}
-      end,
+      catch _:_ -> {response, 400, [], <<"Bad request">>} end,
       send_response(Socket, Response), gen_tcp:close(Socket), accept(Listen, State);
     {error, closed} -> ok;
     {error, _} -> gen_tcp:close(Listen)
   end.
 read_request(Socket) ->
   case gen_tcp:recv(Socket, 0, 5000) of
-    {ok, {http_request, Method, {abs_path, Target}, _}} when byte_size(Target) =< 2048 -> headers(Socket, atom_to_binary(Method), Target, [], 0, 0);
+    {ok, {http_request, Method, {abs_path, Target}, _}} when byte_size(Target) =< 2048 -> headers(Socket, text(Method), Target, [], 0, 0);
     _ -> {error, malformed}
   end.
+%% Erlang's HTTP parser gives the methods and header names it knows as atoms
+%% and every other one as a binary.
+text(Value) when is_atom(Value) -> atom_to_binary(Value);
+text(Value) when is_binary(Value) -> Value.
 headers(Socket, Method, Target, Headers, Count, Bytes) when Count < 32, Bytes < 8192 ->
   case gen_tcp:recv(Socket, 0, 5000) of
     {ok, {http_header, _, Name, _, Value}} ->
-      Key = string:lowercase(case is_atom(Name) of true -> atom_to_binary(Name); false -> Name end),
+      Key = string:lowercase(text(Name)),
       headers(Socket, Method, Target, [{Key, Value} | Headers], Count+1, Bytes+byte_size(Key)+byte_size(Value));
     {ok, http_eoh} -> body(Socket, Method, Target, Headers);
     _ -> {error, malformed}
   end;
 headers(_, _, _, _, _, _) -> {error, size}.
 body(Socket, Method, Target, Headers) ->
-  try
-    false = lists:keymember(<<"transfer-encoding">>, 1, Headers),
-    Length = case lists:keyfind(<<"content-length">>, 1, Headers) of false -> 0; {_, Value} -> binary_to_integer(Value) end,
-    true = Length >= 0 andalso Length =< 4096,
-    ok = inet:setopts(Socket, [{packet, raw}]),
-    case Length of 0 -> {ok, request(Method, Target, Headers, <<>>)};
-      _ -> case gen_tcp:recv(Socket, Length, 5000) of {ok, Body} -> {ok, request(Method, Target, Headers, Body)}; _ -> {error, body} end
-    end
-  catch _:_ -> {error, malformed} end.
+  false = lists:keymember(<<"transfer-encoding">>, 1, Headers),
+  Length = case lists:keyfind(<<"content-length">>, 1, Headers) of false -> 0; {_, Value} -> binary_to_integer(Value) end,
+  true = Length >= 0 andalso Length =< 4096,
+  ok = inet:setopts(Socket, [{packet, raw}]),
+  case Length of 0 -> {ok, request(Method, Target, Headers, <<>>)};
+    _ -> case gen_tcp:recv(Socket, Length, 5000) of {ok, Body} -> {ok, request(Method, Target, Headers, Body)}; _ -> {error, body} end
+  end.
 %% A gleam/http Request.
 request(Method, Target, Headers, Body) ->
   {ok, Parsed} = 'gleam@http':parse_method(Method),

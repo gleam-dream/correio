@@ -512,6 +512,16 @@ fn new_counter() -> Counter
 @external(erlang, "correio_demo_test_ffi", "increment")
 fn increment(counter: Counter) -> Int
 
+pub fn an_unknown_http_method_is_answered_and_the_demo_keeps_serving_test() {
+  let fixture = start()
+  let port = demo.port(fixture.demo)
+  request(port, "PATCH", "/", [], "").status |> should.equal(404)
+  // Not a token, so gleam/http refuses it while the request is being read.
+  request(port, "UN(KNOWN", "/", [], "").status |> should.equal(400)
+  get(fixture.demo, "/", "").status |> should.equal(200)
+  stop(fixture)
+}
+
 pub fn stop_completes_during_partial_http_request_test() {
   let fixture = start()
   let port = demo.port(fixture.demo)

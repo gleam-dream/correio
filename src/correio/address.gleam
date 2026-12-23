@@ -19,10 +19,12 @@ pub fn parse(value: String) -> Result(Address, AddressError) {
   }
 }
 
+/// Sets the display name. An empty name is no name, so `name` returns `None`.
 pub fn named(address: Address, name: String) -> Result(Address, AddressError) {
-  case safe_header(name) {
-    True -> Ok(Address(address.email, Some(name)))
-    False -> Error(InvalidDisplayName)
+  case name, safe_header(name) {
+    "", _ -> Ok(Address(address.email, None))
+    _, True -> Ok(Address(address.email, Some(name)))
+    _, False -> Error(InvalidDisplayName)
   }
 }
 

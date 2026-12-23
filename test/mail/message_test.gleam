@@ -3,6 +3,7 @@ import correio/message
 import correio/mime
 import gleam/bit_array
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import gleam/time/timestamp
 import gleeunit/should
@@ -39,6 +40,14 @@ pub fn malformed_addresses_and_names_and_empty_content_are_refused_test() {
   let mail = fixture.mail("Subject", message.Text("hello"))
   message.header(mail, "bCc", "x@example.com") |> should.be_error
   message.header(mail, "Content-Type", "bad") |> should.be_error
+}
+
+pub fn an_empty_display_name_is_no_name_test() {
+  let assert Ok(parsed) = address.parse("a@example.com")
+  let assert Ok(named) = address.named(parsed, "Reader")
+  address.name(named) |> should.equal(Some("Reader"))
+  address.named(named, "") |> should.equal(Ok(parsed))
+  address.name(parsed) |> should.equal(None)
 }
 
 pub fn envelope_deduplicates_mailboxes_with_distinct_names_test() {
