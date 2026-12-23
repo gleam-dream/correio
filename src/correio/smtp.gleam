@@ -26,16 +26,25 @@ pub type ConfigError {
   InvalidDeadline
   InvalidCredentials
   InvalidTrustRoots
-  PlaintextCredentialsForbidden
 }
 
-pub type Security {
+/// Marks a configuration whose exchange runs over verified TLS.
+pub type Tls
+
+/// Marks a loopback configuration whose exchange is not encrypted.
+pub type LocalPlaintext
+
+type Security {
   StartTlsRequired
   ImplicitTls
   LocalTestPlaintext
 }
 
-pub opaque type Config {
+/// `transport` is `Tls` or `LocalPlaintext`. Credentials and trust roots exist
+/// only for TLS, so `credentials` and `trust_roots` accept only `Config(Tls)`.
+/// Code that chooses between the two at run time joins them at
+/// `delivery.Sender`, which `sender` returns for either.
+pub opaque type Config(transport) {
   Config(
     host: String,
     port: Int,
@@ -53,7 +62,7 @@ pub fn starttls(
   host: String,
   port: Int,
   client_name: String,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(Tls), ConfigError) {
   configure(host, port, client_name, StartTlsRequired)
 }
 
@@ -62,17 +71,17 @@ pub fn implicit_tls(
   host: String,
   port: Int,
   client_name: String,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(Tls), ConfigError) {
   configure(host, port, client_name, ImplicitTls)
 }
 
 /// Plaintext is restricted to the literal loopback addresses and localhost.
-/// Credentials cannot be added to this configuration.
+/// This configuration accepts neither credentials nor trust roots.
 pub fn local_test(
   host: String,
   port: Int,
   client_name: String,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(LocalPlaintext), ConfigError) {
   configure(host, port, client_name, LocalTestPlaintext)
 }
 
@@ -81,7 +90,7 @@ fn configure(
   port: Int,
   client_name: String,
   security: Security,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(transport), ConfigError) {
   case
     valid_host(host),
     port > 0 && port <= 65_535,
@@ -109,10 +118,10 @@ fn configure(
 }
 
 pub fn credentials(
-  config: Config,
+  config: Config(Tls),
   username: String,
   password: String,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(Tls), ConfigError) {
   let valid =
     username != ""
     && password != ""
@@ -120,19 +129,18 @@ pub fn credentials(
     && bit_array.byte_size(bit_array.from_string(password)) <= 4096
     && !string.contains(username, "\u{0000}")
     && !string.contains(password, "\u{0000}")
-  case config.security, valid {
-    LocalTestPlaintext, _ -> Error(PlaintextCredentialsForbidden)
-    _, False -> Error(InvalidCredentials)
-    _, True -> Ok(Config(..config, credentials: Some(#(username, password))))
+  case valid {
+    False -> Error(InvalidCredentials)
+    True -> Ok(Config(..config, credentials: Some(#(username, password))))
   }
 }
 
 /// Deadline includes connection, TLS, authentication and message exchange.
 /// Values range from 1 ms through 120 seconds.
 pub fn deadline(
-  config: Config,
+  config: Config(transport),
   milliseconds: Int,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(transport), ConfigError) {
   case milliseconds > 0 && milliseconds <= 120_000 {
     True -> Ok(Config(..config, deadline_ms: milliseconds))
     False -> Error(InvalidDeadline)
@@ -142,20 +150,20 @@ pub fn deadline(
 /// Replace system roots with explicit PEM certificate authorities. Peer and
 /// hostname verification remain mandatory. Certificates are parsed immediately.
 pub fn trust_roots(
-  config: Config,
+  config: Config(Tls),
   pem: BitArray,
-) -> Result(Config, ConfigError) {
+) -> Result(Config(Tls), ConfigError) {
   case valid_roots(pem) {
     True -> Ok(Config(..config, trust_roots: Some(pem)))
     False -> Error(InvalidTrustRoots)
   }
 }
 
-pub fn limits(config: Config, limits: Limits) -> Config {
+pub fn limits(config: Config(transport), limits: Limits) -> Config(transport) {
   Config(..config, limits: limits)
 }
 
-pub fn send(config: Config, message: Message) -> Outcome {
+pub fn send(config: Config(transport), message: Message) -> Outcome {
   case mime.render_with_limits(message, config.limits) {
     Error(error) -> delivery.NotSent(delivery.InvalidMessage(error))
     Ok(rendered) -> {
@@ -188,7 +196,7 @@ pub fn send(config: Config, message: Message) -> Outcome {
   }
 }
 
-pub fn sender(config: Config) -> delivery.Sender {
+pub fn sender(config: Config(transport)) -> delivery.Sender {
   fn(message) { send(config, message) }
 }
 
