@@ -255,6 +255,22 @@ pub fn another_purpose_cannot_verify_test() {
   stop(runtime)
 }
 
+/// The verifier is made with the attempt, so the key that made it decides.
+pub fn an_attempt_keeps_the_key_it_was_made_with_test() {
+  let assert Ok(runtime) = start(1)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rotated) =
+    challenge.new("app", "login", <<"another key of at least 32 bytes":utf8>>)
+  let service = auth.new(runtime.store, rules)
+  let rotated = auth.new(runtime.store, rotated)
+  let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
+  let attempt = auth.attempt(_, issued.id, email, issued.answer)
+  auth.verify(rotated, attempt(rotated))
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  let assert Ok(_) = auth.verify(rotated, attempt(service))
+  stop(runtime)
+}
+
 /// The error carries the attempt, and an application may print either. Neither
 /// the printed form nor the whole term contains the answer.
 pub fn an_unanswered_attempt_does_not_hold_the_answer_test() {
