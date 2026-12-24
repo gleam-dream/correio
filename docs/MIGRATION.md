@@ -1,6 +1,6 @@
 # Migrating from Correio 0.4 to 0.5
 
-Correio 0.5 is a breaking release of the core package and of `correio_postgres`. Stored challenges keep their form, so challenges issued before the upgrade still verify and no database migration is needed.
+Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
@@ -141,4 +141,9 @@ row.terms.id
 store.remaining_attempts(row)
 ```
 
-`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` reads an old row as `max_attempts: attempts + list.length(failed_commands)`. The PostgreSQL adapter does this, and its table does not change.
+`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` keeps that field:
+
+- It reads a row as `max_attempts: attempts + list.length(failed_commands)`.
+- It writes `store.remaining_attempts(row)`, never `terms.max_attempts`. The reading adds the failed commands, so a written limit would grow at each wrong guess and never stop a person who guesses.
+
+Old and new rows then read the same. The PostgreSQL adapter does this, and its table does not change.
