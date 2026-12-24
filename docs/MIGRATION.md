@@ -1,6 +1,6 @@
 # Migrating from Correio 0.4 to 0.5
 
-Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).
+Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. Servers of 0.4 and 0.5 can share the table during a deploy: they count the same guesses, and a challenge is used once. An application that stores rows with its own codec has work to do (section 4).
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
