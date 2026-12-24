@@ -104,8 +104,8 @@ pub fn issue(
 /// comparison is intentional; this module does not normalize email addresses.
 ///
 /// `browser` is the random value that the application keeps in the sign-in
-/// cookie of the browser, made before the first answer, for example with
-/// `challenge.random_token`. The same browser with the same answer asks the same
+/// cookie of the browser. Make it before the first answer, for example with
+/// `challenge.random_token`, and keep it while the challenge lasts. The same browser with the same answer asks the same
 /// question. It gets its evidence again until the challenge expires, also when
 /// an earlier reply was lost, and a wrong answer typed twice uses one guess. Any
 /// other browser with the right answer to a used challenge is refused as
@@ -119,7 +119,9 @@ pub fn issue(
 /// uses no guess.
 ///
 /// Start one session for each `challenge.verification_id`, and record that
-/// identity until the challenge expires, also after the session ended.
+/// identity until the challenge expires, also after the session ended. When a
+/// recorded identity comes back after its session ended, refuse it, and let the
+/// person request a new code.
 pub fn verify(
   service: Service(a),
   id: String,
