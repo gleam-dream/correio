@@ -6,7 +6,7 @@
 //// assert store_contract.answers_without_storage(my_stopped_store, a_subject) == []
 //// ```
 ////
-//// It writes challenges with new identifiers and needs room for eleven. It
+//// It writes challenges with new identifiers and needs room for twelve. It
 //// takes about a second, because two rules hold after a challenge expires.
 ////
 //// It cannot see three rules: that the store samples its time after it
@@ -24,7 +24,8 @@ pub type Rule {
   /// A consumption, a wrong answer, or a withdrawal is stored before the store
   /// answers, so the next command sees it.
   SavesBeforeItAnswers
-  /// Of many commands at once on one challenge, one consumes it.
+  /// Of many right and wrong answers at once on one challenge, one consumes
+  /// it, and it stays consumed.
   SerializesCommands
   /// Of many wrong answers at once on one challenge, only as many are judged as
   /// the challenge allows. This limit is what protects a short code.
@@ -33,7 +34,8 @@ pub type Rule {
   /// reached its expiry: `now`, `verify` and `revoke` read one clock, in
   /// milliseconds.
   RefusesAfterExpiry
-  /// An `issue` with a stored identifier answers a fault and changes nothing.
+  /// An `issue` with a stored identifier answers a fault and changes nothing,
+  /// also when the challenge is unused.
   NeverReplacesAnIdentifier
   /// A repeated command gets its first answer until retention ends, also after
   /// the challenge expired.
@@ -140,11 +142,18 @@ fn serializes_commands(
   store: Store(a),
   subject: a,
 ) -> Result(Bool, store.Fault) {
-  let rules = rules(60_000)
+  let rules = rules_with(60_000, 24)
   use issue <- result.try(issued(store, rules, subject))
-  use replies <- result.map(ask_at_once(store, rules, issue, answer))
+  // A wrong answer goes first, so that it can read the row before a right one
+  // consumes the challenge, and save it after.
+  let answers =
+    list.interleave([list.repeat("wrong", 12), list.repeat(answer, 12)])
+  use replies <- result.try(ask_at_once(store, rules, issue, answers))
+  use after <- result.map(store.verify(asking(rules, issue, answer)))
   list.count(replies, result.is_ok) == 1
-  && list.count(replies, fn(reply) { reply == Error(store.Consumed) }) == 23
+  && count(replies, store.Consumed) == 11
+  && count(replies, store.WrongAnswer) == 12
+  && after == Error(store.Consumed)
 }
 
 fn limits_guesses_at_once(
@@ -153,29 +162,34 @@ fn limits_guesses_at_once(
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
   use issue <- result.try(issued(store, rules, subject))
-  use replies <- result.map(ask_at_once(store, rules, issue, "wrong"))
-  let count = fn(refusal) {
-    list.count(replies, fn(reply) { reply == Error(refusal) })
-  }
-  count(store.WrongAnswer) == issue.attempts
-  && count(store.Exhausted) == 24 - issue.attempts
+  let answers = list.repeat("wrong", 24)
+  use replies <- result.map(ask_at_once(store, rules, issue, answers))
+  count(replies, store.WrongAnswer) == issue.attempts
+  && count(replies, store.Exhausted) == 24 - issue.attempts
 }
 
-/// The replies to 24 commands that 24 processes send together.
+fn count(
+  replies: List(Result(store.Receipt(a), store.Refusal)),
+  refusal: store.Refusal,
+) -> Int {
+  list.count(replies, fn(reply) { reply == Error(refusal) })
+}
+
+/// The replies to one command for each answer, sent together by as many
+/// processes.
 fn ask_at_once(
   store: Store(a),
   rules: challenge.Config,
   issue: store.Issue(a),
-  answer: String,
+  answers: List(String),
 ) -> Result(List(Result(store.Receipt(a), store.Refusal)), store.Fault) {
   let replies = process.new_subject()
-  let commands = list.repeat(Nil, 24)
-  list.each(commands, fn(_) {
+  list.each(answers, fn(answer) {
     process.spawn(fn() {
       process.send(replies, store.verify(asking(rules, issue, answer)))
     })
   })
-  list.try_map(commands, fn(_) {
+  list.try_map(answers, fn(_) {
     process.receive(replies, 10_000)
     |> result.unwrap(Error(store.Unavailable))
   })
@@ -217,11 +231,20 @@ fn never_replaces_an_identifier(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
-  use issue <- result.try(issued(store, rules, subject))
-  use _ <- result.try(store.verify(asking(rules, issue, answer)))
-  let again = store.issue(issue)
-  use reply <- result.map(store.verify(asking(rules, issue, answer)))
-  result.is_error(again) && reply == Error(store.Consumed)
+  use used <- result.try(issued(store, rules, subject))
+  use _ <- result.try(store.verify(asking(rules, used, answer)))
+  let used_again = store.issue(used)
+  use after_use <- result.try(store.verify(asking(rules, used, answer)))
+  use guessed <- result.try(issued(store, rules, subject))
+  use _ <- result.try(store.verify(asking(rules, guessed, "wrong")))
+  let guessed_again = store.issue(guessed)
+  // Two guesses are allowed, so this one is the last when the first counts.
+  use _ <- result.try(store.verify(asking(rules, guessed, "wrong")))
+  use after_guesses <- result.map(store.verify(asking(rules, guessed, answer)))
+  result.is_error(used_again)
+  && after_use == Error(store.Consumed)
+  && result.is_error(guessed_again)
+  && after_guesses == Error(store.Exhausted)
 }
 
 fn keeps_command_identities(
@@ -275,8 +298,12 @@ fn returns_the_right_receipt(
 }
 
 fn rules(ttl_ms: Int) -> challenge.Config {
+  rules_with(ttl_ms, 2)
+}
+
+fn rules_with(ttl_ms: Int, attempts: Int) -> challenge.Config {
   let assert Ok(rules) = challenge.new("store-contract", "check", key)
-  let assert Ok(rules) = challenge.with_policy(rules, ttl_ms, 2, 60_000)
+  let assert Ok(rules) = challenge.with_policy(rules, ttl_ms, attempts, 60_000)
   rules
 }
 
