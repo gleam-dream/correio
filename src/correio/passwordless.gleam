@@ -11,8 +11,6 @@
 import correio/challenge
 import correio/passwordless/store
 import gleam/bool
-import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/result
 
 /// A challenge configuration over the store that holds its challenges.
@@ -41,20 +39,6 @@ pub type Issued {
   )
 }
 
-/// The answers that `verify` asked the store about and got no answer for. Pass
-/// it to the next `verify`, which then recognises an answer typed again and asks
-/// the same question instead of a new one. It gives no evidence by itself: only
-/// a person who types the right answer gets it.
-///
-/// It holds keyed verifiers, never an answer or the key, so printing one cannot
-/// reveal a login code.
-pub opaque type Unanswered {
-  /// The keyed verifier of each answer with the identity of its command, the
-  /// last one asked first. The verifier covers the challenge, destination, scope
-  /// and purpose, so no other question matches it.
-  Unanswered(commands: List(#(String, String)))
-}
-
 pub type IssueError {
   /// The method asks for a code length outside 6 through 10 digits.
   InvalidMethod(challenge.ConfigError)
@@ -68,9 +52,10 @@ pub type IssueError {
 pub type VerifyError {
   Refused(store.Refusal)
   /// The store gave no answer, so the challenge may be consumed. After
-  /// `Unavailable`, keep the value and pass it when the person answers again.
-  /// `IncompatibleData` needs an operator, and asking again does not help.
-  VerifyUnanswered(Unanswered, store.Fault)
+  /// `Unavailable`, ask again with the same browser value and the answer that
+  /// the person types again. `IncompatibleData` needs an operator, and asking
+  /// again does not help.
+  VerifyUnanswered(store.Fault)
 }
 
 pub type RevokeError {
@@ -125,53 +110,39 @@ pub fn issue(
 /// Destination must be the current trusted application-selected value. Exact
 /// comparison is intentional; this module does not normalize email addresses.
 ///
-/// `unanswered` is the value of the last `VerifyUnanswered` for this sign-in.
-/// Replace it only when `verify` gives a new one, and keep it after every other
-/// result, `WrongAnswer` too. Keep it with the pending sign-in of the browser:
-/// another browser that types the right answer with it gets this evidence too.
+/// `browser` is the random value that the application keeps in the sign-in
+/// cookie of the browser, made before the first answer, for example with
+/// `challenge.random_token`. The same browser with the same answer asks the same
+/// question. It gets its evidence again until the challenge expires, also when
+/// an earlier reply was lost, and a wrong answer typed twice uses one guess. Any
+/// other browser with the right answer to a used challenge is refused as
+/// `Consumed`.
 ///
-/// The same answer with the kept value returns the same evidence again until the
-/// challenge expires. Start one session for each `challenge.verification_id`,
-/// and record that identity until then, also after the session ended.
+/// **Never use one value for several people**, such as a constant or an
+/// application's identifier: one link could then sign in twice, though never
+/// without the right answer. The library cannot detect that. It refuses as
+/// `Malformed` a value shorter than 22 bytes, the length of 128 random bits in
+/// base64url, or longer than 320, or with a line break or null character. That
+/// uses no guess.
 ///
-/// The kept value holds one answer more than the wrong ones the configuration
-/// allows, and drops the one asked longest ago. The right answer is then refused
-/// as `Consumed` when it was used, and the person requests a new code.
+/// Start one session for each `challenge.verification_id`, and record that
+/// identity until the challenge expires, also after the session ended.
 pub fn verify(
   service: Service(a),
   id: String,
   destination: String,
   answer: String,
-  unanswered: Option(Unanswered),
+  browser: String,
 ) -> Result(challenge.Verified(a), VerifyError) {
   use <- bool.guard(!valid_id(id), Error(Refused(store.Malformed)))
-  use asked <- result.try(
-    challenge.verify_command(
-      service.config,
-      id,
-      challenge.random_id(),
-      destination,
-      answer,
-    )
+  use command <- result.try(
+    challenge.browser_command(service.config, id, destination, answer, browser)
     |> result.map_error(Refused),
   )
-  let kept = case unanswered {
-    Some(Unanswered(commands)) -> commands
-    None -> []
-  }
-  let command =
-    list.key_find(kept, asked.verifier) |> result.unwrap(asked.command)
-  case service.store.verify(store.Verify(..asked, command:)) {
+  case service.store.verify(command) {
     Ok(Ok(receipt)) -> Ok(challenge.verified(receipt))
     Ok(Error(refusal)) -> Error(Refused(refusal))
-    Error(fault) -> {
-      let others = list.filter(kept, fn(kept) { kept.0 != asked.verifier })
-      [#(asked.verifier, command), ..others]
-      |> list.take(challenge.max_attempts(service.config) + 1)
-      |> Unanswered
-      |> VerifyUnanswered(fault)
-      |> Error
-    }
+    Error(fault) -> Error(VerifyUnanswered(fault))
   }
 }
 
@@ -200,7 +171,7 @@ pub fn describe_issue_error(error: IssueError) -> String {
 pub fn describe_verify_error(error: VerifyError) -> String {
   case error {
     Refused(reason) -> describe_refusal(reason)
-    VerifyUnanswered(_, fault) -> describe_fault(fault)
+    VerifyUnanswered(fault) -> describe_fault(fault)
   }
 }
 

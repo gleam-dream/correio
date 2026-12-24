@@ -20,9 +20,9 @@
     body: [The stable identity of one confirmed consumption. An application uses it as the idempotency identity of its own session publication.],
   ),
   (
-    slug: "term-unanswered",
-    title: [Unanswered value],
-    body: [What an application keeps after verification had no answer. It lets the challenge service recognise an answer submitted again as the same question. It gives no evidence without that answer.],
+    slug: "term-browser-value",
+    title: [Browser value],
+    body: [The random value that an application keeps in the sign-in cookie of one browser. It lets the challenge service recognise an answer submitted again by that browser as the same question. It gives no evidence without that answer.],
   ),
   (
     slug: "term-retention",
@@ -32,7 +32,7 @@
   (
     slug: "term-attempt-budget",
     title: [Attempt budget],
-    body: [The bounded number of wrong answers a #term("term-challenge") accepts before it is exhausted. An answer asked again with its #term("term-unanswered") counts once.],
+    body: [The bounded number of wrong answers a #term("term-challenge") accepts before it is exhausted. An answer submitted again with the same #term("term-browser-value") counts once.],
   ),
   (
     slug: "term-challenge-store",
