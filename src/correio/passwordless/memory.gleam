@@ -2,8 +2,8 @@
 //// supervisor.
 ////
 //// Restart loses all rows. A challenge that was issued before it answers
-//// `Missing`, used or not, so its person needs a new one. An attempt whose
-//// reply was lost also answers `Missing`, although it may have succeeded.
+//// `Missing`, used or not, so its person needs a new one. An answer whose
+//// reply was lost also gets `Missing`, although it may have been right.
 ////
 //// The store process removes rows past retention on its own timer, so an
 //// application need not schedule `cleanup`. Capacity still bounds retained
@@ -35,10 +35,9 @@ pub type InvalidCapacity {
   InvalidCapacity
 }
 
-/// Each index holds one `#(time, id)` entry per row it covers, ordered by
-/// time. `expiries` covers rows that were never consumed, by `expires_at`;
-/// `retentions` covers every row, by `retain_until`. `latest` is the latest
-/// time the store has observed; the store's time never goes below it.
+/// Each index holds one `#(time, id)` entry per row, ordered by time:
+/// `expiries` by `expires_at`, `retentions` by `retain_until`. `latest` is the
+/// latest time the store has observed; the store's time never goes below it.
 type State(a) {
   State(
     clock: fn() -> Int,
@@ -60,11 +59,9 @@ const cleanup_batch = 1000
 /// A store registered under `name` that retains at most `capacity` rows, at
 /// most one million.
 ///
-/// A row holds its slot until its retention ends. A full store admits a new
-/// challenge by discarding one row past retention or, failing that, the
-/// longest-expired challenge that was never consumed. A consumption receipt
-/// keeps its slot for its whole retention. The store also removes rows past
-/// retention on its own timer, once a minute.
+/// A row holds its slot at least until its challenge expires, used or not. A
+/// full store admits a new challenge by discarding the longest-expired one. The
+/// store also removes rows past retention on its own timer, once a minute.
 ///
 /// Create the name once at application start, never from request input, and
 /// pass it to both `new` and `store`.
@@ -183,7 +180,7 @@ fn transition(
       Ok(row) -> {
         let #(state, now) = observe(state)
         let #(next, reply) = apply(row, command, now)
-        #(update(state, next), reply)
+        #(State(..state, rows: dict.insert(state.rows, id, next)), reply)
       }
     }
   })
@@ -216,16 +213,6 @@ fn remove(state: State(a), row: store.Row(a)) -> State(a) {
   )
 }
 
-/// Stores a transition of an existing row. A consumed row leaves `expiries`,
-/// so a full store cannot discard its receipt before retention ends.
-fn update(state: State(a), row: store.Row(a)) -> State(a) {
-  let expiries = case row.status {
-    store.Spent(_, _) -> index_delete(state.expiries, row.expires_at, row.id)
-    store.Active | store.Withdrawn | store.TimedOut -> state.expiries
-  }
-  State(..state, rows: dict.insert(state.rows, row.id, row), expiries:)
-}
-
 /// The row of the earliest entry of an index, when that entry is due.
 fn due(state: State(a), index: Index, now: Int) -> Result(store.Row(a), Nil) {
   case index_first(index) {
@@ -255,13 +242,9 @@ fn make_room(state: State(a), now: Int) -> State(a) {
   case dict.size(state.rows) >= state.capacity {
     False -> state
     True ->
-      case due(state, state.retentions, now) {
+      case due(state, state.expiries, now) {
         Ok(row) -> remove(state, row)
-        Error(_) ->
-          case due(state, state.expiries, now) {
-            Ok(row) -> remove(state, row)
-            Error(_) -> state
-          }
+        Error(_) -> state
       }
   }
 }

@@ -28,7 +28,7 @@ Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git 
 - Construct the store with `new(pool, codec)`, where `pool` is a `process.Name(pog.Message)` and `Codec(a)` serializes the application's native subject type. `with_timeout(pool, codec, milliseconds)` sets a 1–60000 ms query timeout; the default is five seconds.
 - Call `migrate` explicitly during deployment. Authentication requests never run migrations.
 - Call the returned store's `cleanup()` explicitly to delete rows past retention. Each call removes at most 1000; repeat until it returns 0.
-- A timeout, a missing commit acknowledgement, a pool with no available connection, and a lock, resource, or cancellation error return `Unavailable`. None says whether the command was written, so ask again: verify the same attempt, or call `issue`, `revoke`, `migrate`, or `cleanup` again.
+- A timeout, a missing commit acknowledgement, a pool with no available connection, and a lock, resource, or cancellation error return `Unavailable`. None says whether the command was written, so ask again: call `verify` with the value it gave to keep, or call `issue`, `revoke`, `migrate`, or `cleanup` again.
 - A missing table, a constraint or data error, a row the codec cannot read, and a subject the codec does not return unchanged are `IncompatibleData`. Asking again does not help; an operator must act.
 
 ## Test

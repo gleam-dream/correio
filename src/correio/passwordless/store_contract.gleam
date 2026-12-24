@@ -7,13 +7,9 @@
 //// ```
 ////
 //// It writes challenges with new identifiers and needs room for twelve. It
-//// takes about a second, because two rules hold after a challenge expires. Give
+//// takes about a second, because one rule holds after a challenge expires. Give
 //// a store that uses a connection pool several connections: a pool of one puts
 //// the commands in sequence and hides a missing lock.
-////
-//// Each command must take less than about 200 ms. A slower store can be reported
-//// for `KeepsCommandIdentities` although it keeps that rule, because the
-//// challenge lasts one second and expires during the check.
 ////
 //// It cannot see three rules: that the store samples its time after it
 //// acquires serialization, that a save which fails is reported when the read
@@ -43,8 +39,8 @@ pub type Rule {
   /// An `issue` with a stored identifier answers a fault and changes nothing,
   /// also when the challenge is unused.
   NeverReplacesAnIdentifier
-  /// A repeated command gets its first answer until retention ends, also after
-  /// the challenge expired.
+  /// A repeated command gets its first answer until the challenge expires, and
+  /// a repeated wrong one uses no other guess.
   KeepsCommandIdentities
   /// A receipt holds the row of the challenge that the command names.
   ReturnsTheRightReceipt
@@ -257,7 +253,7 @@ fn keeps_command_identities(
   store: Store(a),
   subject: a,
 ) -> Result(Bool, store.Fault) {
-  let rules = rules(1000)
+  let rules = rules(60_000)
   use issue <- result.try(issued(store, rules, subject))
   let wrong = asking(rules, issue, "wrong")
   let right = asking(rules, issue, answer)
@@ -266,13 +262,10 @@ fn keeps_command_identities(
   use wrong_again <- result.try(store.verify(wrong))
   use first <- result.try(store.verify(right))
   use again <- result.try(store.verify(right))
-  process.sleep(1100)
-  use wrong_late <- result.try(store.verify(wrong))
-  use late <- result.map(store.verify(right))
+  use wrong_late <- result.map(store.verify(wrong))
   let refused = Error(store.WrongAnswer)
   result.is_ok(first)
   && again == first
-  && late == first
   && wrong_first == refused
   && wrong_again == refused
   && wrong_late == refused

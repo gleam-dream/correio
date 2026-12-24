@@ -15,6 +15,7 @@ import gleam/http/request as http_request
 import gleam/http/response.{type Response}
 import gleam/int
 import gleam/list
+import gleam/option.{None}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
@@ -278,12 +279,10 @@ pub fn http_link_get_never_consumes_and_post_rotates_session_test() {
   |> should.equal(401)
   auth.verify(
     fixture.service,
-    auth.attempt(
-      fixture.service,
-      pending_id(target),
-      "alice@example.com",
-      answer(target),
-    ),
+    pending_id(target),
+    "alice@example.com",
+    answer(target),
+    None,
   )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop(fixture)
@@ -337,12 +336,10 @@ pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
   let assert Ok(_) =
     auth.verify(
       fixture.service,
-      auth.attempt(
-        fixture.service,
-        pending_id(target),
-        "alice@example.com",
-        answer(target),
-      ),
+      pending_id(target),
+      "alice@example.com",
+      answer(target),
+      None,
     )
   stop(fixture)
 }
@@ -429,10 +426,7 @@ pub fn http_cross_device_code_and_changed_account_policy_test() {
     "csrf=" <> csrf(page) <> "&answer=" <> answer,
   ).status
   |> should.equal(200)
-  auth.verify(
-    fixture.service,
-    auth.attempt(fixture.service, id, "alice@example.com", answer),
-  )
+  auth.verify(fixture.service, id, "alice@example.com", answer, None)
   |> should.equal(Error(auth.Refused(store.Consumed)))
   let #(browser, target) = link(app)
   get(app, target, browser).status |> should.equal(303)
@@ -507,38 +501,42 @@ pub fn http_unanswered_verification_is_asked_again_for_the_same_browser_test() {
   post(app, "/confirm", browser, "csrf=" <> token).status |> should.equal(503)
   post(app, "/confirm", "browser=unrelated", "csrf=" <> token).status
   |> should.equal(403)
+  // The person opens the link again, and the landing page keeps the state.
+  get(app, target, browser).status |> should.equal(303)
   let recovered = post(app, "/confirm", browser, "csrf=" <> token)
   recovered.status |> should.equal(200)
   get(app, "/session", set_cookie(recovered)).status |> should.equal(200)
   stop(fixture)
 }
 
-/// The first browser's attempt consumed the challenge, so whoever asks that
-/// attempt gets the evidence. Only the first browser may.
-pub fn http_unanswered_verification_is_not_asked_for_another_browser_test() {
+/// The first browser's code consumed the challenge, and its reply was lost.
+/// Another browser gets nothing by posting, whatever it types. The first one
+/// signs in by typing the code again, also after it opened the page again.
+pub fn http_unanswered_code_is_typed_again_only_by_the_same_browser_test() {
   let fixture = start_losing_first_verify()
   let app = fixture.demo
   let #(_, answer, target) = code(app)
-  let first = get(app, target, "")
-  post(
-    app,
-    "/confirm",
-    set_cookie(first),
-    "csrf=" <> csrf(first) <> "&answer=" <> answer,
-  ).status
-  |> should.equal(503)
-  let second = get(app, target, "")
-  let refused =
+  let enter = fn(page, typed) {
     post(
       app,
       "/confirm",
-      set_cookie(second),
-      "csrf=" <> csrf(second) <> "&answer=anything",
+      set_cookie(page),
+      "csrf=" <> csrf(page) <> "&answer=" <> typed,
     )
-  refused.status |> should.equal(403)
-  header(refused, "set-cookie") |> should.equal("")
-  post(app, "/confirm", set_cookie(first), "csrf=" <> csrf(first)).status
-  |> should.equal(200)
+  }
+  let first = get(app, target, "")
+  enter(first, answer).status |> should.equal(503)
+  let second = get(app, target, "")
+  list.each(["anything", answer], fn(typed) {
+    let refused = enter(second, typed)
+    refused.status |> should.equal(403)
+    header(refused, "set-cookie") |> should.equal("")
+  })
+  // A wrong code does not lose the kept value.
+  enter(first, "typo").status |> should.equal(403)
+  let reopened = get(app, target, set_cookie(first))
+  enter(reopened, answer).status |> should.equal(200)
+  enter(first, answer).status |> should.equal(200)
   stop(fixture)
 }
 
@@ -667,8 +665,6 @@ pub fn http_wrong_code_without_an_answer_does_not_refuse_the_next_code_test() {
   let csrf = "csrf=" <> csrf(page)
   post(app, "/confirm", cookie, csrf <> "&answer=wrong").status
   |> should.equal(503)
-  // The retry asks about the earlier code first. That one was wrong, so the
-  // code typed now is judged in the same request.
   post(app, "/confirm", cookie, csrf <> "&answer=" <> answer).status
   |> should.equal(200)
   stop(fixture)
@@ -698,12 +694,10 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
   let assert Ok(_) =
     auth.verify(
       fixture.service,
-      auth.attempt(
-        fixture.service,
-        pending_id(target),
-        "alice@example.com",
-        answer(target),
-      ),
+      pending_id(target),
+      "alice@example.com",
+      answer(target),
+      None,
     )
   stop(fixture)
 }
