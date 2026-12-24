@@ -70,7 +70,7 @@ reviews:
           changes first.
         - Core abstractions. Flag a second representation of a concept the
           design names (Address, Message, Sender, Outcome, Capture,
-          Checkpoint, Service, Challenge, Verified, Attempt,
+          Checkpoint, Service, Challenge, Verified, Unanswered,
           Store), a name that differs from the CONTEXT.typ glossaries, and an
           adapter or the demo calling past correio's public modules into the
           Erlang modules behind them.
@@ -196,12 +196,12 @@ reviews:
         - Flag a magic link verified on GET, verification taken as account
           permission, and account or session policy applied before `verify`
           returns confirmed evidence (ADR 0007).
-        - Flag a `VerifyUnanswered` whose attempt is dropped or replaced by a
-          new attempt before it is verified again (ADR 0017), and a consumed
-          answer verified again after session publication fails;
-          retry publication with `verification_id`.
-        - Flag one attempt used for two submitted forms, and an attempt
-          persisted across restarts.
+        - Flag the value of a `VerifyUnanswered` that is dropped before the
+          next `verify`, also after `WrongAnswer`, or kept where another
+          browser can reach it (ADR 0017), and a consumed answer verified
+          again after session publication fails; retry publication with
+          `verification_id`.
+        - Flag an `Unanswered` value persisted across restarts.
 
     - path: "adapters/correio_postmark/{src,test}/**/*.gleam"
       instructions: |

@@ -6,7 +6,6 @@ import correio/challenge
 import correio/delivery
 import correio/message
 import correio/passwordless as auth
-import correio/passwordless/store
 import correio_mailbox
 import gleam/bit_array
 import gleam/dict.{type Dict}
@@ -80,9 +79,9 @@ type Mode {
 }
 
 type Verification {
-  AwaitingAnswer(Option(String))
-  /// The store gave no answer to this attempt, so it may have succeeded.
-  Unanswered(auth.Attempt)
+  /// The answer of an opened link, and what `verify` gave to keep when the
+  /// store gave no answer.
+  Awaiting(link_answer: String, unanswered: Option(auth.Unanswered))
   Confirmed(challenge.Verified(AccountId))
 }
 
@@ -400,7 +399,7 @@ fn record_and_send(
       job.browser,
       challenge.random_token(),
       job.mode,
-      AwaitingAnswer(None),
+      Awaiting("", None),
       issued.expires_at,
     )
   // The pending state exists before the mail does, so a link opened as soon
@@ -502,8 +501,9 @@ fn landing(
         True -> {
           let pending =
             Pending(..pending, verification: case pending.verification {
-              AwaitingAnswer(_) -> AwaitingAnswer(Some(field(fields, "answer")))
-              phase -> phase
+              Awaiting(unanswered:, ..) ->
+                Awaiting(field(fields, "answer"), unanswered)
+              Confirmed(_) as confirmed -> confirmed
             })
           #(
             State(
@@ -541,8 +541,8 @@ fn confirm_page(
   }
 }
 
-/// Each visit starts a new pending state. A reload therefore drops an attempt
-/// without an answer, and a code that it consumed is refused.
+/// Each visit starts a new pending state. A reload by the same browser keeps
+/// what an unanswered verification gave to keep; another browser gets nothing.
 fn code_page(
   state: State,
   request: Request(String),
@@ -554,13 +554,21 @@ fn code_page(
     |> list.find(fn(pending) { pending.id == id && pending.mode == Code })
   case found, dict.size(state.pending) < most_pending {
     Ok(pending), True -> {
+      let unanswered = case
+        dict.get(state.pending, cookie_value(request, "browser"))
+      {
+        Ok(Pending(id: same, verification: Awaiting(unanswered:, ..), ..))
+          if same == id
+        -> unanswered
+        _ -> None
+      }
       let browser = challenge.random_token()
       let pending =
         Pending(
           ..pending,
           browser:,
           csrf: challenge.random_token(),
-          verification: AwaitingAnswer(None),
+          verification: Awaiting("", unanswered),
         )
       let state =
         State(..state, pending: dict.insert(state.pending, browser, pending))
@@ -598,76 +606,41 @@ fn confirm(
         True ->
           case pending.verification {
             Confirmed(evidence) -> publish(state, pending, evidence, request)
-            Unanswered(earlier) ->
-              verification_result(
-                state,
-                pending,
-                request,
-                case auth.verify(state.service, earlier), pending.mode {
-                  // The earlier code was wrong, so the one typed now is judged.
-                  Error(auth.Refused(store.WrongAnswer)), Code ->
-                    submit(state, pending, field(fields, "answer"))
-                  settled, _ -> settled
-                },
-              )
-            AwaitingAnswer(link_answer) -> {
+            Awaiting(link_answer, unanswered) -> {
               let answer = case pending.mode {
                 Code -> field(fields, "answer")
-                Link -> option.unwrap(link_answer, "")
+                Link -> link_answer
               }
-              verification_result(
-                state,
-                pending,
-                request,
-                submit(state, pending, answer),
-              )
+              case
+                auth.verify(
+                  state.service,
+                  pending.id,
+                  state.account.email,
+                  answer,
+                  unanswered,
+                )
+              {
+                Ok(evidence) -> publish(state, pending, evidence, request)
+                Error(auth.Refused(_)) -> #(
+                  state,
+                  response(403, "Challenge refused"),
+                )
+                Error(auth.VerifyUnanswered(unanswered, _)) -> {
+                  let verification = Awaiting(link_answer, Some(unanswered))
+                  let pending = Pending(..pending, verification:)
+                  #(
+                    State(
+                      ..state,
+                      pending: dict.insert(state.pending, browser, pending),
+                    ),
+                    response(503, "Verification pending; retry confirmation"),
+                  )
+                }
+              }
             }
           }
       }
     Error(_) -> #(state, response(403, "Request refused"))
-  }
-}
-
-/// One attempt for each submitted form.
-fn submit(
-  state: State,
-  pending: Pending,
-  answer: String,
-) -> Result(challenge.Verified(AccountId), auth.VerifyError) {
-  auth.verify(
-    state.service,
-    auth.attempt(state.service, pending.id, state.account.email, answer),
-  )
-}
-
-fn verification_result(
-  state: State,
-  pending: Pending,
-  request: Request(String),
-  outcome: Result(challenge.Verified(AccountId), auth.VerifyError),
-) -> #(State, Response(String)) {
-  case outcome {
-    Ok(evidence) -> publish(state, pending, evidence, request)
-    Error(auth.Refused(_)) -> {
-      let pending = Pending(..pending, verification: AwaitingAnswer(None))
-      #(
-        State(
-          ..state,
-          pending: dict.insert(state.pending, pending.browser, pending),
-        ),
-        response(403, "Challenge refused"),
-      )
-    }
-    Error(auth.VerifyUnanswered(attempt, _)) -> {
-      let pending = Pending(..pending, verification: Unanswered(attempt))
-      #(
-        State(
-          ..state,
-          pending: dict.insert(state.pending, pending.browser, pending),
-        ),
-        response(503, "Verification pending; retry confirmation"),
-      )
-    }
   }
 }
 

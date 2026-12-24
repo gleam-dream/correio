@@ -30,7 +30,9 @@
 ////   expired challenge.
 //// - A command identifier names one verification attempt. A retry of the same
 ////   attempt reuses it, and receives the original outcome; a new attempt uses
-////   a new identifier.
+////   a new identifier. Never present another answer under the identifier that
+////   consumed the challenge: a wrong one is not counted, so guessing would have
+////   no limit.
 //// - Challenge identifiers and answers can be derived or generated. An answer
 ////   must carry enough randomness for its purpose: `random_token` and
 ////   `random_code` generate the same answers as the store-backed service.
@@ -97,8 +99,8 @@ pub type StoredError {
   /// Attempts or recorded wrong commands are out of bounds, malformed, or
   /// repeated, or together account for no attempt at all.
   InconsistentAttempts
-  /// A consumption that is malformed, at or after expiry, by a command
-  /// recorded as wrong, or with no attempt left.
+  /// A consumption that is malformed, at or after expiry, or by a command
+  /// recorded as wrong.
   InconsistentStatus
 }
 
@@ -227,11 +229,11 @@ pub fn terms(
 
 /// Checks an answer against the trusted current destination. The answer is
 /// compared in constant time before the state is examined: a wrong answer to
-/// a consumed, revoked, or expired challenge is refused as `WrongAnswer` and
-/// changes nothing. A wrong answer on an active challenge spends one attempt;
-/// a right one consumes it, and either is refused as `Exhausted` once no
-/// attempt is left. A retry of the consuming command returns the
-/// original receipt while retention lasts.
+/// a revoked or expired challenge is refused as `WrongAnswer` and changes
+/// nothing. Until a challenge expires, consumed or not, a wrong answer spends
+/// one attempt, and every answer is refused as `Exhausted` once none is left. A
+/// right answer consumes an active challenge, and a retry of the consuming
+/// command returns the original receipt.
 ///
 /// Store the returned challenge atomically with acting on the result.
 pub fn verify(
@@ -298,7 +300,6 @@ pub fn from_stored(
   let status_ok = case stored.status {
     store.Spent(command, at) ->
       valid_binding(command)
-      && store.remaining_attempts(stored) > 0
       && at < terms.expires_at
       && !list.contains(stored.failed_commands, command)
     store.Active | store.Withdrawn | store.TimedOut -> True
@@ -417,11 +418,10 @@ pub fn verify_command(
   }
 }
 
-/// The command under this configuration's scope and purpose. The verifier covers
-/// both, so a command made for others never matches.
+/// The wrong answers this configuration allows.
 @internal
-pub fn bind(config: Config, command: store.Verify) -> store.Verify {
-  store.Verify(..command, scope: config.scope, purpose: config.purpose)
+pub fn max_attempts(config: Config) -> Int {
+  config.attempts
 }
 
 /// The store command that revokes challenge `id`.

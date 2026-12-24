@@ -11,10 +11,9 @@
 //// - Save the row that `verify_row` or `revoke_row` returns before answering.
 //// - Report a failed read or save as a `Fault`, never as a refusal such as
 ////   `Missing`, and never as a success.
-//// - Keep a consumed row until `retain_until`, and any other row at least
-////   until `expires_at`. While a row is kept, keep its `status` and
-////   `failed_commands` whole: they hold the identities by which a repeated
-////   command gets its first answer.
+//// - Keep every row at least until `expires_at`. While a row is kept, keep its
+////   `status` and `failed_commands` whole: they hold the identities by which a
+////   repeated command gets its first answer.
 //// - Answer with the receipt `verify_row` returned for the challenge that the
 ////   command names.
 //// - Never replace a stored identifier: an `issue` whose identifier is stored
@@ -45,7 +44,7 @@ pub type RevokeRefusal {
   AlreadyExpired
 }
 
-/// Why an attempt was refused.
+/// Why an answer was refused.
 pub type Refusal {
   Missing
   Expired
@@ -123,14 +122,19 @@ pub fn remaining_attempts(row: Row(a)) -> Int {
 
 /// Apply only while holding row authority. Time must be read after the lock.
 ///
-/// How a settled challenge ended is disclosed only with proof of its secret.
-/// The verifier is compared in constant time before any state is examined. A
-/// row that can no longer be spent (consumed, withdrawn, timed out, or past its
-/// expiry or retention) answers a wrong verifier as `WrongAnswer` and records
-/// nothing. Only the right verifier learns the real refusal, or receives the
-/// original receipt when it retries the command that spent the row. Without
-/// that proof a caller can still learn that the binding does not match, or that
-/// a live challenge has no attempt left.
+/// How a challenge ended is disclosed only with proof of its secret. The
+/// verifier is compared in constant time before any state is examined.
+///
+/// A wrong verifier cannot tell a consumed row from an unused one. Until the row
+/// expires, both record it and answer `WrongAnswer`, and both answer `Exhausted`
+/// to everyone once no attempt is left. A consumed row counts because it still
+/// returns its receipt to the command that spent it: without the count, that
+/// receipt could be reached by guessing. A row that is withdrawn, timed out, or
+/// past its expiry gives no receipt. It answers `WrongAnswer` and records
+/// nothing.
+///
+/// A wrong verifier under the identity of the command that spent the row is not
+/// recorded, so each presented answer needs its own identity.
 pub fn verify_row(
   row: Row(a),
   command: Verify,
@@ -147,49 +151,46 @@ pub fn verify_row(
       case list.contains(row.failed_commands, command.command) {
         True -> #(row, Error(WrongAnswer))
         False ->
-          case row.status == Active && now < row.terms.expires_at, proven {
-            True, _ -> verify_live(row, command, now, proven)
-            False, False -> #(row, Error(WrongAnswer))
-            False, True -> settled(row, command, now)
+          case row.status {
+            Active | Spent(_, _) if now < row.terms.expires_at ->
+              judge(row, command, now, proven)
+            Withdrawn if proven && now < row.terms.retain_until -> #(
+              row,
+              Error(Revoked),
+            )
+            _ if proven -> #(Row(..row, status: TimedOut), Error(Expired))
+            _ -> #(row, Error(WrongAnswer))
           }
       }
   }
 }
 
-fn verify_live(
+/// Judges an answer to a consumed or unused row that has not expired.
+fn judge(
   row: Row(a),
   command: Verify,
   now: Int,
   proven: Bool,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case remaining_attempts(row) <= 0, proven {
-    True, _ -> #(row, Error(Exhausted))
-    False, True -> {
-      let next = Row(..row, status: Spent(command.command, now))
-      #(next, Ok(Receipt(row.terms, now)))
-    }
-    False, False -> #(
-      Row(..row, failed_commands: [command.command, ..row.failed_commands]),
-      Error(WrongAnswer),
-    )
-  }
-}
-
-/// The real state of a row that can no longer be spent, for a proven caller.
-fn settled(
-  row: Row(a),
-  command: Verify,
-  now: Int,
-) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case now >= row.terms.retain_until, row.status {
-    True, _ | False, Active -> #(Row(..row, status: TimedOut), Error(Expired))
-    False, Spent(id, at) if id == command.command -> #(
+  case remaining_attempts(row) <= 0, proven, row.status {
+    True, _, _ -> #(row, Error(Exhausted))
+    False, True, Spent(id, at) if id == command.command -> #(
       row,
       Ok(Receipt(row.terms, at)),
     )
-    False, Spent(_, _) -> #(row, Error(Consumed))
-    False, TimedOut -> #(row, Error(Expired))
-    False, Withdrawn -> #(row, Error(Revoked))
+    False, True, Spent(_, _) -> #(row, Error(Consumed))
+    False, True, _ -> {
+      let next = Row(..row, status: Spent(command.command, now))
+      #(next, Ok(Receipt(row.terms, now)))
+    }
+    False, False, Spent(id, _) if id == command.command -> #(
+      row,
+      Error(WrongAnswer),
+    )
+    False, False, _ -> #(
+      Row(..row, failed_commands: [command.command, ..row.failed_commands]),
+      Error(WrongAnswer),
+    )
   }
 }
 

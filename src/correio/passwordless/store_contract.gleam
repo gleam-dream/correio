@@ -6,14 +6,10 @@
 //// assert store_contract.answers_without_storage(my_stopped_store, a_subject) == []
 //// ```
 ////
-//// It writes challenges with new identifiers and needs room for twelve. It
-//// takes about a second, because two rules hold after a challenge expires. Give
+//// It writes challenges with new identifiers and needs room for thirteen. It
+//// takes about a second, because one rule holds after a challenge expires. Give
 //// a store that uses a connection pool several connections: a pool of one puts
 //// the commands in sequence and hides a missing lock.
-////
-//// Each command must take less than about 200 ms. A slower store can be reported
-//// for `KeepsCommandIdentities` although it keeps that rule, because the
-//// challenge lasts one second and expires during the check.
 ////
 //// It cannot see three rules: that the store samples its time after it
 //// acquires serialization, that a save which fails is reported when the read
@@ -34,7 +30,8 @@ pub type Rule {
   /// it, and it stays consumed.
   SerializesCommands
   /// Of many wrong answers at once on one challenge, only as many are judged as
-  /// the challenge allows. This limit is what protects a short code.
+  /// the challenge allows, also when it was used before: a used challenge can
+  /// return its evidence again. This limit is what protects a short code.
   LimitsGuessesAtOnce
   /// An unused challenge is refused, and cannot be withdrawn, once `now` has
   /// reached its expiry: `now`, `verify` and `revoke` read one clock, in
@@ -43,8 +40,8 @@ pub type Rule {
   /// An `issue` with a stored identifier answers a fault and changes nothing,
   /// also when the challenge is unused.
   NeverReplacesAnIdentifier
-  /// A repeated command gets its first answer until retention ends, also after
-  /// the challenge expired.
+  /// A repeated command gets its first answer until the challenge expires, and
+  /// a repeated wrong one uses no other guess.
   KeepsCommandIdentities
   /// A receipt holds the terms of the challenge that the command names.
   ReturnsTheRightReceipt
@@ -167,11 +164,20 @@ fn limits_guesses_at_once(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
-  use terms <- result.try(issued(store, rules, subject))
-  let answers = list.repeat("wrong", 24)
-  use replies <- result.map(ask_at_once(store, rules, terms, answers))
-  count(replies, store.WrongAnswer) == terms.max_attempts
-  && count(replies, store.Exhausted) == 24 - terms.max_attempts
+  let limited = fn(terms: store.Terms(a)) {
+    let answers = list.repeat("wrong", 24)
+    use replies <- result.map(ask_at_once(store, rules, terms, answers))
+    count(replies, store.WrongAnswer) == terms.max_attempts
+    && count(replies, store.Exhausted) == 24 - terms.max_attempts
+  }
+  use unused <- result.try(issued(store, rules, subject))
+  use unused_limited <- result.try(limited(unused))
+  use used <- result.try(issued(store, rules, subject))
+  let right = asking(rules, used, answer)
+  use _ <- result.try(store.verify(right))
+  use used_limited <- result.try(limited(used))
+  use after <- result.map(store.verify(right))
+  unused_limited && used_limited && after == Error(store.Exhausted)
 }
 
 fn count(
@@ -257,7 +263,7 @@ fn keeps_command_identities(
   store: Store(a),
   subject: a,
 ) -> Result(Bool, store.Fault) {
-  let rules = rules(1000)
+  let rules = rules(60_000)
   use terms <- result.try(issued(store, rules, subject))
   let wrong = asking(rules, terms, "wrong")
   let right = asking(rules, terms, answer)
@@ -266,13 +272,10 @@ fn keeps_command_identities(
   use wrong_again <- result.try(store.verify(wrong))
   use first <- result.try(store.verify(right))
   use again <- result.try(store.verify(right))
-  process.sleep(1100)
-  use wrong_late <- result.try(store.verify(wrong))
-  use late <- result.map(store.verify(right))
+  use wrong_late <- result.map(store.verify(wrong))
   let refused = Error(store.WrongAnswer)
   result.is_ok(first)
   && again == first
-  && late == first
   && wrong_first == refused
   && wrong_again == refused
   && wrong_late == refused
