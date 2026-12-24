@@ -1,6 +1,12 @@
 # Migrating from Correio 0.4 to 0.5
 
-Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. Servers of 0.4 and 0.5 can share the table during a deploy: they count the same guesses, and a challenge is used once. An application that stores rows with its own codec has work to do (section 4).
+Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).
+
+Servers of 0.4 and 0.5 can share the table during a deploy. A challenge is used once, and both count the same guesses until it is used.
+
+- **While a 0.4 server still shares the table, keep the `Unanswered` value only with the browser that submitted the answer.** A 0.4 server does not count wrong answers on a used challenge, so it lets anyone find the code by guessing.
+- For a used challenge without a guess left, a 0.4 server still answers as before: `Consumed` to the right answer and `WrongAnswer` to a wrong one. Its other challenges and its cleanup are not affected.
+- `challenge.from_stored` in 0.4 refuses such a row as `InconsistentStatus`. This concerns only applications that store the row themselves.
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
@@ -187,9 +193,10 @@ An application that reads the length from its settings maps the number itself, a
 
 - [ ] Call `correio_postgres.cleanup(pool, timeout_ms)` on a schedule, and drop the loop around the old call (section 1).
 - [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
-- [ ] Make one `passwordless.attempt` for each submitted form, pass it to `verify`, and keep the attempt of a `VerifyUnanswered` (section 3).
-- [ ] Keep that attempt only where the browser that submitted it can reach it, never by challenge identifier or address (section 3).
-- [ ] Start one session for each `challenge.verification_id`, and record that identity until retention ends (section 3).
+- [ ] Pass the typed answer and the kept value to `verify`, and replace the kept value only when `verify` gives a new one (section 3).
+- [ ] Keep that value with the pending sign-in of the browser (section 3).
+- [ ] After `VerifyUnanswered`, let the person type the answer again. A page for a link sends its answer again (section 3).
+- [ ] Start one session for each `challenge.verification_id`, and record that identity until the challenge expires (section 3).
 - [ ] Run `store_contract` in the tests of a custom store (section 3).
 - [ ] Read `row.terms` and `store.remaining_attempts(row)` where code reads a stored row, and write that count where a codec stored `attempts` (section 4).
 - [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 5).
