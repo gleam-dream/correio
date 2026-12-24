@@ -1,6 +1,6 @@
 # Migrating from Correio 0.4 to 0.5
 
-Correio 0.5 is a breaking release of the core package and of `correio_postgres`. Stored challenges keep their form, so challenges issued before the upgrade still verify and no database migration is needed.
+Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
@@ -88,8 +88,9 @@ case passwordless.verify(auth, attempt) {
 }
 ```
 
-- **Make one attempt for each submitted form.** Asking the same attempt again returns the answer recorded for it, so a successful attempt returns its evidence each time until retention ends. Start one session for each `challenge.verification_id`.
+- **Make one attempt for each submitted form.** Asking the same attempt again returns the answer recorded for it, so a successful attempt returns its evidence each time until retention ends. Start one session for each `challenge.verification_id`, and record that identity until retention ends, one day after expiry by default. A record that goes with the session, for example at sign-out, lets the same attempt start another.
 - **Ask the kept attempt before you judge a new answer.** If it answers `WrongAnswer`, judge the new one. The `submit` function in the [memory example](../apps/passwordless_demo/src/usage/passwordless_memory.gleam) does this.
+- **Keep an attempt only for the browser that submitted it**, such as behind that browser's random cookie. An attempt that consumed the challenge returns the evidence whatever the next form holds. An application that keeps it by challenge identifier or address signs in anyone who posts any code after an outage.
 - "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
 - After an unanswered `issue` or `revoke`, call it again.
 - An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
@@ -140,7 +141,12 @@ row.terms.id
 store.remaining_attempts(row)
 ```
 
-`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` reads an old row as `max_attempts: attempts + list.length(failed_commands)`. The PostgreSQL adapter does this, and its table does not change.
+`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` keeps that field:
+
+- It reads a row as `max_attempts: attempts + list.length(failed_commands)`.
+- It writes `store.remaining_attempts(row)`, never `terms.max_attempts`. The reading adds the failed commands, so a written limit would grow at each wrong guess and never stop a person who guesses.
+
+Old and new rows then read the same. The PostgreSQL adapter does this, and its table does not change.
 
 ## 5. The length of an email code is a closed type
 

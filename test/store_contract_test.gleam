@@ -11,7 +11,7 @@ import gleam/result
 pub fn the_memory_store_keeps_every_rule_test() {
   let name = process.new_name("contract")
   assert contract.answers_without_storage(memory.store(name), "7") == []
-  let assert Ok(config) = memory.new(name, 11)
+  let assert Ok(config) = memory.new(name, 12)
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(config))
@@ -26,6 +26,8 @@ type Flaw {
   Overwrites
   ForgetsCommands
   ReturnsAnotherReceipt
+  OverwritesUnlessUsed
+  RestoresTheStatus
   LosesGuesses
   JudgesInSeconds
   JudgesWithoutTime
@@ -45,8 +47,10 @@ pub fn the_check_finds_each_broken_rule_test() {
 }
 
 /// Each of these keeps every other rule, so only its own rule finds it.
-pub fn the_check_finds_wrong_time_and_lost_guesses_test() {
+pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
   use #(flaw, rule) <- list.each([
+    #(OverwritesUnlessUsed, contract.NeverReplacesAnIdentifier),
+    #(RestoresTheStatus, contract.SerializesCommands),
     #(LosesGuesses, contract.LimitsGuessesAtOnce),
     #(JudgesInSeconds, contract.RefusesAfterExpiry),
     #(JudgesWithoutTime, contract.RefusesAfterExpiry),
@@ -109,7 +113,12 @@ fn custom(flaw: Flaw) -> store.Store(String) {
     now: fn() { Ok(now()) },
     issue: fn(terms) {
       run(fn(rows) {
-        case dict.has_key(rows, terms.id) && flaw != Overwrites {
+        let kept = case dict.get(rows, terms.id), flaw {
+          Error(_), _ | Ok(_), Overwrites -> False
+          Ok(store.Row(status: store.Spent(_, _), ..)), _ -> True
+          Ok(_), _ -> flaw != OverwritesUnlessUsed
+        }
+        case kept {
           True -> #(rows, Error(store.IncompatibleData))
           False -> #(
             dict.insert(rows, terms.id, store.issued(terms)),
@@ -138,10 +147,30 @@ fn custom(flaw: Flaw) -> store.Store(String) {
             store.Spent(_, _) -> Nil
             _ -> {
               process.sleep(20)
-              run(fn(rows) { #(dict.insert(rows, command.id, row), Nil) })
+              run(fn(rows) {
+                let assert Ok(current) = dict.get(rows, command.id)
+                let row = store.Row(..row, status: current.status)
+                #(dict.insert(rows, command.id, row), Nil)
+              })
             }
           }
           Ok(reply)
+        }
+        // Consumes once and counts each guess, but a wrong answer also writes
+        // the status read before it, so a used challenge is active again.
+        RestoresTheStatus -> {
+          let assert Ok(store.Row(status:, ..)) =
+            run(fn(rows) { #(rows, dict.get(rows, command.id)) })
+          process.sleep(20)
+          run(fn(rows) {
+            let assert Ok(row) = dict.get(rows, command.id)
+            let #(next, reply) = judge(command, row)
+            let next = case reply {
+              Error(store.WrongAnswer) -> store.Row(..next, status:)
+              _ -> next
+            }
+            #(dict.insert(rows, command.id, next), Ok(reply))
+          })
         }
         ReadsAndSavesApart -> {
           let assert Ok(row) =

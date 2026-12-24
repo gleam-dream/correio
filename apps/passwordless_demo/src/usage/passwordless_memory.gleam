@@ -154,10 +154,12 @@ pub fn run() -> Nil {
 }
 
 // snips-start: passwordless-submit
-/// Judge one submitted form. Keep the attempt of a `VerifyUnanswered` error,
-/// for example in the pending sign-in, and pass it here with the next form: a
-/// reply that was lost may have consumed the challenge, and only the attempt
-/// that consumed it still gets the evidence.
+/// Judge one submitted form. Keep the attempt of a `VerifyUnanswered` error in
+/// the pending sign-in of the browser that submitted it, and pass it here with
+/// that browser's next form: a reply that was lost may have consumed the
+/// challenge, and only the attempt that consumed it still gets the evidence. It
+/// gets the evidence whatever the next form holds, so never pass an attempt
+/// that another browser submitted.
 pub fn submit(
   auth: passwordless.Service(a),
   unanswered: Option(passwordless.Attempt),
