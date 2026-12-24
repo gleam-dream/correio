@@ -63,7 +63,7 @@ in ADR 0015 also that an issue reads the stored row back.
   PostgreSQL until cleanup. The application's rate limit bounds how many.
 - A successful attempt returns its evidence each time it is asked, until
   retention ends. The application starts one session for each
-  `challenge.verification_id`.
+  `challenge.verification_id`, and records that identity until then.
 - The PostgreSQL table does not change.
 
 ## Verification

@@ -44,7 +44,9 @@ pub type Issued {
 /// **a successful attempt returns the evidence again each time.** Make one
 /// attempt for each submission, in the request that judges it. Give a session
 /// the identity `challenge.verification_id`, so that evidence asked for twice
-/// starts one session.
+/// starts one session. Record that identity until retention ends, one day after
+/// expiry by default, because the evidence can be asked for until then, also
+/// after the session ended.
 ///
 /// **An attempt is a credential.** Once it consumed the challenge, whoever asks
 /// it gets the evidence, whatever they typed. Keep it only where the browser
