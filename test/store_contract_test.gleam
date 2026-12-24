@@ -37,6 +37,9 @@ type Flaw {
   MisdatesReceipts
   RedatesRepeats
   HidesTheUse
+  MiscountsInReceipts
+  RepeatsAfterExpiry
+  StopsItsClock
   OverwritesWithdrawn
   KeepsTheLastWrongCommand
   HidesThatItExpired
@@ -57,6 +60,8 @@ pub fn the_check_finds_each_broken_rule_test() {
     #(JudgesInSeconds, contract.RefusesAfterExpiry),
     #(JudgesWithoutTime, contract.RefusesAfterExpiry),
     #(KeepsTheLastWrongCommand, contract.KeepsCommandIdentities),
+    #(StopsItsClock, contract.KeepsCommandIdentities),
+    #(StopsItsClock, contract.RefusesAfterExpiry),
   ])
   assert list.contains(contract.broken_rules(custom(flaw), "7"), rule)
 }
@@ -70,6 +75,8 @@ pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
     #(MisdatesReceipts, contract.ReturnsTheRightReceipt),
     #(RedatesRepeats, contract.KeepsCommandIdentities),
     #(HidesTheUse, contract.ReturnsTheRightReceipt),
+    #(MiscountsInReceipts, contract.ReturnsTheRightReceipt),
+    #(RepeatsAfterExpiry, contract.RefusesAfterExpiry),
     #(OverwritesWithdrawn, contract.NeverReplacesAnIdentifier),
     #(HidesThatItExpired, contract.RefusesAfterExpiry),
     #(RevokesInSeconds, contract.RefusesAfterExpiry),
@@ -117,6 +124,22 @@ fn custom(flaw: Flaw) -> store.Store(String) {
     }
     let #(next, reply) = store.verify_row(row, command, time)
     case flaw {
+      RepeatsAfterExpiry ->
+        case row.status {
+          store.Spent(id, at) if id == command.command && row.attempts > 0 -> #(
+            row,
+            Ok(store.Receipt(row, at)),
+          )
+          _ -> #(next, reply)
+        }
+      MiscountsInReceipts -> #(
+        next,
+        result.map(reply, fn(receipt) {
+          let row =
+            store.Row(..receipt.row, attempts: 0, failed_commands: ["a", "b"])
+          store.Receipt(..receipt, row:)
+        }),
+      )
       ForgetsCommands -> #(forget(next), reply)
       KeepsTheLastWrongCommand -> #(
         store.Row(..next, failed_commands: list.take(next.failed_commands, 1)),
@@ -152,8 +175,14 @@ fn custom(flaw: Flaw) -> store.Store(String) {
       _ -> #(next, reply)
     }
   }
+  let started_at = now()
   store.Store(
-    now: fn() { Ok(now()) },
+    now: fn() {
+      case flaw {
+        StopsItsClock -> Ok(started_at)
+        _ -> Ok(now())
+      }
+    },
     issue: fn(command) {
       run(fn(rows) {
         let kept = case dict.get(rows, command.id), flaw {
