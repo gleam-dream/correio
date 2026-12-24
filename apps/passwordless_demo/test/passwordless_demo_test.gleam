@@ -513,6 +513,35 @@ pub fn http_unanswered_verification_is_asked_again_for_the_same_browser_test() {
   stop(fixture)
 }
 
+/// The first browser's attempt consumed the challenge, so whoever asks that
+/// attempt gets the evidence. Only the first browser may.
+pub fn http_unanswered_verification_is_not_asked_for_another_browser_test() {
+  let fixture = start_losing_first_verify()
+  let app = fixture.demo
+  let #(_, answer, target) = code(app)
+  let first = get(app, target, "")
+  post(
+    app,
+    "/confirm",
+    set_cookie(first),
+    "csrf=" <> csrf(first) <> "&answer=" <> answer,
+  ).status
+  |> should.equal(503)
+  let second = get(app, target, "")
+  let refused =
+    post(
+      app,
+      "/confirm",
+      set_cookie(second),
+      "csrf=" <> csrf(second) <> "&answer=anything",
+    )
+  refused.status |> should.equal(403)
+  header(refused, "set-cookie") |> should.equal("")
+  post(app, "/confirm", set_cookie(first), "csrf=" <> csrf(first)).status
+  |> should.equal(200)
+  stop(fixture)
+}
+
 pub type Counter
 
 @external(erlang, "correio_demo_test_ffi", "new_counter")
