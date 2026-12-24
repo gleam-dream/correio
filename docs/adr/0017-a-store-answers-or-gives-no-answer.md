@@ -56,6 +56,9 @@ in ADR 0015 also that an issue reads the stored row back.
 - A wrong code typed during an outage can use up a guess. An application asks
   the unanswered attempt first and judges the newly typed code only when that
   attempt was wrong.
+- An attempt is a credential: once it consumed the challenge, whoever asks it
+  gets the evidence. An application keeps it only for the browser that submitted
+  it.
 - A lost issue reply can leave a stored challenge until it expires, or in
   PostgreSQL until cleanup. The application's rate limit bounds how many.
 - A successful attempt returns its evidence each time it is asked, until
@@ -71,8 +74,10 @@ in ADR 0015 also that an issue reads the stored row back.
   and the whole term, for the answer.
 - `adapters/correio_postgres/test` drops the connection after PostgreSQL
   committed, and asks again through a new one.
-- No test shows that an application keeps the attempt it got back, or starts one
-  session for each verification.
+- `apps/passwordless_demo/test` posts from a second browser while the first
+  browser's attempt has no answer. The second browser is refused.
+- No test shows that another application keeps the attempt it got back, keeps it
+  for one browser, or starts one session for each verification.
 
 ## Alternatives considered
 

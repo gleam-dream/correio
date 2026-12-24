@@ -42,12 +42,18 @@ pub type Issued {
 /// One submission by a person. Asking `verify` again with the same attempt is
 /// the same question, and gets the same answer while the challenge is retained:
 /// **a successful attempt returns the evidence again each time.** Make one
-/// attempt for each submission, in the request that judges it, and never judge
-/// two submissions with one attempt. Give a session the identity
-/// `challenge.verification_id`, so that evidence asked for twice starts one
-/// session. An attempt does not hold the answer, only its keyed verifier, so
-/// printing one cannot reveal a login code. It never holds the service or its
-/// key. It does hold the destination.
+/// attempt for each submission, in the request that judges it. Give a session
+/// the identity `challenge.verification_id`, so that evidence asked for twice
+/// starts one session.
+///
+/// **An attempt is a credential.** Once it consumed the challenge, whoever asks
+/// it gets the evidence, whatever they typed. Keep it only where the browser
+/// that submitted it can reach it, such as behind that browser's random cookie,
+/// and never by challenge identifier or address.
+///
+/// An attempt does not hold the answer, only its keyed verifier, so printing one
+/// cannot reveal a login code. It never holds the service or its key. It does
+/// hold the destination.
 pub opaque type Attempt {
   /// Malformed input keeps its refusal here, because the verifier would hide it
   /// and the store would then count a wrong answer.
