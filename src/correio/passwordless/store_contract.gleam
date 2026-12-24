@@ -73,12 +73,16 @@ type Expiring(a) {
   )
 }
 
-/// The rules that `store` broke, or did not show because it answered a fault.
+/// The rules that `store` broke, or did not show because it answered a fault or
+/// was too slow.
 pub fn broken_rules(store: Store(a), subject: a) -> List(Rule) {
   let expiring = {
     use used <- result.try(issued(store, rules(1000), subject))
     let consuming = asking(rules(1000), used, answer)
-    use _ <- result.try(store.verify(consuming))
+    // A refusal here, for example because the challenge expired before it was
+    // consumed, leaves nothing that could show the rule.
+    use consumed <- result.try(store.verify(consuming))
+    use _ <- result.try(result.replace_error(consumed, store.Unavailable))
     use unused <- result.try(issued(store, rules(1000), subject))
     use unasked <- result.map(issued(store, rules(1000), subject))
     Expiring(used:, consuming:, unused:, unasked:)

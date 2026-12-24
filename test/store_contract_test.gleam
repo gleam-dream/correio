@@ -80,6 +80,22 @@ pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
   assert contract.broken_rules(custom(flaw), "7") == [rule]
 }
 
+/// The challenge expires before the check consumes it, so the flaw, which only a
+/// consumed challenge has, does not show.
+pub fn a_rule_that_a_slow_store_does_not_show_is_reported_test() {
+  let flawed = custom(RepeatsAfterExpiry)
+  let slow =
+    store.Store(..flawed, issue: fn(terms) {
+      let issued = flawed.issue(terms)
+      case terms.expires_at - now() <= 1000 {
+        True -> process.sleep(1100)
+        False -> Nil
+      }
+      issued
+    })
+  assert contract.broken_rules(slow, "7") == [contract.RefusesAfterExpiry]
+}
+
 pub fn the_check_finds_a_hidden_fault_test() {
   let hiding =
     store.Store(
