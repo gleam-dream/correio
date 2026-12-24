@@ -55,7 +55,7 @@ pub fn run() -> Nil {
       auth,
       AccountId(42),
       "alice@example.com",
-      passwordless.EmailCode(8),
+      passwordless.EmailCode(challenge.EightDigits),
     )
   let answer = issued.answer
   // The application makes one random value for each browser and keeps it in the
@@ -127,7 +127,7 @@ pub fn run() -> Nil {
       unreliable,
       AccountId(9),
       "carol@example.com",
-      passwordless.EmailCode(8),
+      passwordless.EmailCode(challenge.EightDigits),
     )
   let verify = fn(typed) {
     passwordless.verify(

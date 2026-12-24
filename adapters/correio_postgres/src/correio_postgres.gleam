@@ -13,6 +13,11 @@ import gleam/result
 import gleam/string
 import pog
 
+/// How the application's subject is written to a row and read back.
+///
+/// `decode` answers `Error(Nil)` for a text it cannot read, and the store then
+/// answers `IncompatibleData`. Neither function may panic: a panic looks like
+/// a database that does not answer, `Unavailable`.
 pub type Codec(a) {
   Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, Nil))
 }
@@ -32,8 +37,13 @@ pub fn with_timeout(
   codec: Codec(a),
   timeout_ms: Int,
 ) -> Result(store.Store(a), ConfigError) {
+  use timeout <- result.map(valid_timeout(timeout_ms))
+  configured(pog.named_connection(pool), codec, timeout)
+}
+
+fn valid_timeout(timeout_ms: Int) -> Result(Int, ConfigError) {
   case timeout_ms > 0 && timeout_ms <= 60_000 {
-    True -> Ok(configured(pog.named_connection(pool), codec, timeout_ms))
+    True -> Ok(timeout_ms)
     False -> Error(InvalidTimeout)
   }
 }
@@ -45,7 +55,7 @@ fn configured(
 ) -> store.Store(a) {
   store.Store(
     now: fn() { protect(fn() { now(db, timeout) }) },
-    issue: fn(command) { protect(fn() { issue(db, codec, timeout, command) }) },
+    issue: fn(terms) { protect(fn() { issue(db, codec, timeout, terms) }) },
     verify: fn(command) {
       transition(
         db,
@@ -68,21 +78,74 @@ fn configured(
         store.NoSuchChallenge,
       )
     },
-    cleanup: fn() {
-      protect(fn() {
-        // The subquery reads the volatile clock once, so the retention index
-        // bounds the scan. A bare clock is compared with every retained row.
-        pog.query("with expired as (select id from ecarta_challenges
-          where retain_until_ms <= (select " <> clock_ms <> ")
-          order by retain_until_ms limit 1000 for update skip locked)
-          delete from ecarta_challenges c using expired e where c.id = e.id")
-        |> pog.timeout(timeout)
-        |> pog.execute(db)
-        |> result.map(fn(rows) { rows.count })
-        |> result.map_error(fault)
-      })
-    },
   )
+}
+
+/// Why `cleanup` did not remove every row.
+pub type CleanupError {
+  /// Nothing was removed.
+  CleanupNotStarted(ConfigError)
+  /// A statement gave no answer. The statements before it removed `removed`
+  /// rows. The last one may have removed up to 1000 more.
+  CleanupStopped(removed: Int, fault: store.Fault)
+}
+
+/// Removes every row whose retention ended before the call, and returns how
+/// many. Run it on a schedule: a row that stays is already refused, but it still
+/// holds an email address.
+///
+/// It removes at most 1000 rows in each statement, and each statement commits
+/// by itself, so requests run in between. `timeout_ms` bounds each statement,
+/// from 1 to 60000. After `CleanupStopped` with `Unavailable`, call it again. A
+/// row that another command holds is left for the next call.
+pub fn cleanup(
+  pool: process.Name(pog.Message),
+  timeout_ms: Int,
+) -> Result(Int, CleanupError) {
+  use timeout <- result.try(
+    valid_timeout(timeout_ms) |> result.map_error(CleanupNotStarted),
+  )
+  let db = pog.named_connection(pool)
+  // One end for all batches, so rows that end meanwhile cannot prolong the call.
+  use end <- result.try(
+    protect(fn() { now(db, timeout) })
+    |> result.map_error(CleanupStopped(0, _)),
+  )
+  remove_batches(db, timeout, end, 0)
+}
+
+const cleanup_batch = 1000
+
+fn remove_batches(
+  db: pog.Connection,
+  timeout: Int,
+  end: Int,
+  removed: Int,
+) -> Result(Int, CleanupError) {
+  case protect(fn() { remove_batch(db, timeout, end) }) {
+    Error(fault) -> Error(CleanupStopped(removed, fault))
+    Ok(count) if count < cleanup_batch -> Ok(removed + count)
+    Ok(count) -> remove_batches(db, timeout, end, removed + count)
+  }
+}
+
+fn remove_batch(
+  db: pog.Connection,
+  timeout: Int,
+  end: Int,
+) -> Result(Int, store.Fault) {
+  pog.query(
+    "with expired as (select id from ecarta_challenges
+      where retain_until_ms <= $1
+      order by retain_until_ms limit $2 for update skip locked)
+      delete from ecarta_challenges c using expired e where c.id = e.id",
+  )
+  |> pog.timeout(timeout)
+  |> pog.parameter(pog.int(end))
+  |> pog.parameter(pog.int(cleanup_batch))
+  |> pog.execute(db)
+  |> result.map(fn(rows) { rows.count })
+  |> result.map_error(fault)
 }
 
 /// Applies a row transition to the locked challenge `id` in one transaction.
@@ -169,11 +232,11 @@ fn issue(
   db: pog.Connection,
   codec: Codec(a),
   timeout: Int,
-  command: store.Issue(a),
+  terms: store.Terms(a),
 ) -> Result(Result(Nil, store.Full), store.Fault) {
-  let subject = codec.encode(command.subject)
+  let subject = codec.encode(terms.subject)
   use <- bool.guard(
-    codec.decode(subject) != Ok(command.subject),
+    codec.decode(subject) != Ok(terms.subject),
     Error(store.IncompatibleData),
   )
   pog.query(
@@ -182,15 +245,15 @@ fn issue(
     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'active')",
   )
   |> pog.timeout(timeout)
-  |> pog.parameter(pog.text(command.id))
+  |> pog.parameter(pog.text(terms.id))
   |> pog.parameter(pog.text(subject))
-  |> pog.parameter(pog.text(command.scope))
-  |> pog.parameter(pog.text(command.purpose))
-  |> pog.parameter(pog.text(command.destination))
-  |> pog.parameter(pog.text(command.verifier))
-  |> pog.parameter(pog.int(command.expires_at))
-  |> pog.parameter(pog.int(command.retain_until))
-  |> pog.parameter(pog.int(command.attempts))
+  |> pog.parameter(pog.text(terms.scope))
+  |> pog.parameter(pog.text(terms.purpose))
+  |> pog.parameter(pog.text(terms.destination))
+  |> pog.parameter(pog.text(terms.verifier))
+  |> pog.parameter(pog.int(terms.expires_at))
+  |> pog.parameter(pog.int(terms.retain_until))
+  |> pog.parameter(pog.int(terms.max_attempts))
   |> pog.execute(db)
   |> result.replace(Ok(Nil))
   |> result.map_error(fault)
@@ -250,15 +313,18 @@ fn row_decoder(codec: Codec(a)) -> decode.Decoder(Result(store.Row(a), Nil)) {
     Ok(subject), Ok(status), True ->
       decode.success(
         Ok(store.Row(
-          id,
-          subject,
-          scope,
-          purpose,
-          destination,
-          verifier,
-          expires,
-          retention,
-          attempts,
+          store.Terms(
+            id,
+            subject,
+            scope,
+            purpose,
+            destination,
+            verifier,
+            expires,
+            retention,
+            // The column holds the attempts that remain.
+            attempts + list.length(failed),
+          ),
           status,
           failed,
         )),
@@ -284,8 +350,8 @@ fn save_transition(
       pog.query(
         "update ecarta_challenges set attempts=$2, status=$3, consumed_command=$4, authenticated_at_ms=$5, failed_commands=$6 where id=$1",
       )
-      |> pog.parameter(pog.text(row.id))
-      |> pog.parameter(pog.int(row.attempts))
+      |> pog.parameter(pog.text(row.terms.id))
+      |> pog.parameter(pog.int(store.remaining_attempts(row)))
       |> pog.parameter(pog.text(status))
       |> pog.parameter(pog.nullable(pog.text, command))
       |> pog.parameter(pog.nullable(pog.int, time))

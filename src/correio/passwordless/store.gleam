@@ -1,7 +1,8 @@
 //// Trusted adapter protocol. Applications normally use passwordless.Service.
 ////
 //// That a challenge works once rests on these rules, and the types check none
-//// of them.
+//// of them. Run `correio/passwordless/store_contract` in the tests of a custom
+//// store.
 ////
 //// - Serialize the commands on one challenge, and sample the time after
 ////   acquiring serialization.
@@ -19,8 +20,8 @@
 ////   already changes nothing and answers a fault. Replacing it would make a
 ////   used challenge active again.
 ////
-//// The service sends each `Issue` once. Code that wraps a store must not send it
-//// again: once a row is gone, the store cannot know it was used.
+//// The service sends each `Terms` once. Code that wraps a store must not send
+//// them again: once a row is gone, the store cannot know it was used.
 
 import gleam/list
 
@@ -62,8 +63,9 @@ pub type Status {
   TimedOut
 }
 
-pub type Row(a) {
-  Row(
+/// What was issued. Nothing changes it.
+pub type Terms(a) {
+  Terms(
     id: String,
     subject: a,
     scope: String,
@@ -72,24 +74,13 @@ pub type Row(a) {
     verifier: String,
     expires_at: Int,
     retain_until: Int,
-    attempts: Int,
-    status: Status,
-    failed_commands: List(String),
+    max_attempts: Int,
   )
 }
 
-pub type Issue(a) {
-  Issue(
-    id: String,
-    subject: a,
-    scope: String,
-    purpose: String,
-    destination: String,
-    verifier: String,
-    expires_at: Int,
-    retain_until: Int,
-    attempts: Int,
-  )
+/// The terms and what happened since.
+pub type Row(a) {
+  Row(terms: Terms(a), status: Status, failed_commands: List(String))
 }
 
 pub type Verify {
@@ -108,35 +99,25 @@ pub type Revoke {
 }
 
 pub type Receipt(a) {
-  Receipt(row: Row(a), authenticated_at: Int)
+  Receipt(terms: Terms(a), authenticated_at: Int)
 }
 
 pub type Store(a) {
   Store(
     now: fn() -> Result(Int, Fault),
-    issue: fn(Issue(a)) -> Result(Result(Nil, Full), Fault),
+    issue: fn(Terms(a)) -> Result(Result(Nil, Full), Fault),
     verify: fn(Verify) -> Result(Result(Receipt(a), Refusal), Fault),
     revoke: fn(Revoke) -> Result(Result(Nil, RevokeRefusal), Fault),
-    /// Removes one batch of rows past retention, at most 1000, and returns how
-    /// many it removed. Repeat until it returns 0 to remove them all.
-    cleanup: fn() -> Result(Int, Fault),
   )
 }
 
-pub fn issued(command: Issue(a)) -> Row(a) {
-  Row(
-    command.id,
-    command.subject,
-    command.scope,
-    command.purpose,
-    command.destination,
-    command.verifier,
-    command.expires_at,
-    command.retain_until,
-    command.attempts,
-    Active,
-    [],
-  )
+pub fn issued(terms: Terms(a)) -> Row(a) {
+  Row(terms, Active, [])
+}
+
+/// Attempts left before the challenge is exhausted.
+pub fn remaining_attempts(row: Row(a)) -> Int {
+  row.terms.max_attempts - list.length(row.failed_commands)
 }
 
 /// Apply only while holding row authority. Time must be read after the lock.
@@ -160,11 +141,11 @@ pub fn verify_row(
   command: Verify,
   now: Int,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  let proven = constant_equal(row.verifier, command.verifier)
+  let proven = constant_equal(row.terms.verifier, command.verifier)
   case
-    row.scope == command.scope
-    && row.purpose == command.purpose
-    && row.destination == command.destination
+    row.terms.scope == command.scope
+    && row.terms.purpose == command.purpose
+    && row.terms.destination == command.destination
   {
     False -> #(row, Error(BindingMismatch))
     True ->
@@ -172,9 +153,9 @@ pub fn verify_row(
         True -> #(row, Error(WrongAnswer))
         False ->
           case row.status {
-            Active | Spent(_, _) if now < row.expires_at ->
+            Active | Spent(_, _) if now < row.terms.expires_at ->
               judge(row, command, now, proven)
-            Withdrawn if proven && now < row.retain_until -> #(
+            Withdrawn if proven && now < row.terms.retain_until -> #(
               row,
               Error(Revoked),
             )
@@ -192,26 +173,23 @@ fn judge(
   now: Int,
   proven: Bool,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case row.attempts <= 0, proven, row.status {
+  case remaining_attempts(row) <= 0, proven, row.status {
     True, _, _ -> #(row, Error(Exhausted))
     False, True, Spent(id, at) if id == command.command -> #(
       row,
-      Ok(Receipt(row, at)),
+      Ok(Receipt(row.terms, at)),
     )
     False, True, Spent(_, _) -> #(row, Error(Consumed))
     False, True, _ -> {
       let next = Row(..row, status: Spent(command.command, now))
-      #(next, Ok(Receipt(next, now)))
+      #(next, Ok(Receipt(row.terms, now)))
     }
     False, False, Spent(id, _) if id == command.command -> #(
       row,
       Error(WrongAnswer),
     )
     False, False, _ -> #(
-      Row(..row, attempts: row.attempts - 1, failed_commands: [
-        command.command,
-        ..row.failed_commands
-      ]),
+      Row(..row, failed_commands: [command.command, ..row.failed_commands]),
       Error(WrongAnswer),
     )
   }
@@ -222,19 +200,21 @@ pub fn revoke_row(
   command: Revoke,
   now: Int,
 ) -> #(Row(a), Result(Nil, RevokeRefusal)) {
-  case row.scope == command.scope && row.purpose == command.purpose {
+  case
+    row.terms.scope == command.scope && row.terms.purpose == command.purpose
+  {
     False -> #(row, Error(OtherBinding))
     True ->
       case row.status {
         Spent(_, _) -> #(row, Error(AlreadyConsumed))
         TimedOut -> #(row, Error(AlreadyExpired))
         Withdrawn ->
-          case now >= row.retain_until {
+          case now >= row.terms.retain_until {
             True -> #(Row(..row, status: TimedOut), Error(AlreadyExpired))
             False -> #(row, Ok(Nil))
           }
         Active ->
-          case now >= row.expires_at {
+          case now >= row.terms.expires_at {
             True -> #(Row(..row, status: TimedOut), Error(AlreadyExpired))
             False -> #(Row(..row, status: Withdrawn), Ok(Nil))
           }

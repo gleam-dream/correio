@@ -85,13 +85,18 @@ pub fn no_error_shows_the_login_code_test() {
   let assert Ok(runtime) = start(2)
   let sent = process.new_subject()
   let silent =
-    store.Store(..runtime.store, issue: fn(command: store.Issue(Account)) {
+    store.Store(..runtime.store, issue: fn(command: store.Terms(Account)) {
       process.send(sent, #(command.id, command.verifier))
       Error(store.Unavailable)
     })
   let assert Ok(rules) = challenge.new("my-app", "login", key)
   let result =
-    auth.issue(auth.new(silent, rules), Account(7), email, auth.EmailCode(6))
+    auth.issue(
+      auth.new(silent, rules),
+      Account(7),
+      email,
+      auth.EmailCode(challenge.SixDigits),
+    )
   let assert Ok(#(id, verifier)) = process.receive(sent, 0)
   prints_answer(result, id, verifier) |> should.be_false
   // The same search finds an answer that is there.
@@ -100,7 +105,7 @@ pub fn no_error_shows_the_login_code_test() {
       auth.new(runtime.store, rules),
       Account(7),
       email,
-      auth.EmailCode(6),
+      auth.EmailCode(challenge.SixDigits),
     )
   let assert Ok(command) =
     challenge.verify_command(rules, issued.id, "c", email, issued.answer)
@@ -392,13 +397,13 @@ const absent_id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 @external(erlang, "correio_auth_test_ffi", "term_holds")
 fn term_holds(term: a, text: String) -> Bool
 
-pub fn invalid_code_length_stores_nothing_test() {
+pub fn email_code_has_the_requested_length_test() {
   let assert Ok(runtime) = start(1)
   let assert Ok(rules) = challenge.new("app", "login", key)
   let service = auth.new(runtime.store, rules)
-  auth.issue(service, 1, email, auth.EmailCode(5))
-  |> should.equal(Error(auth.InvalidMethod(challenge.InvalidCodeLength)))
-  let assert Ok(_) = auth.issue(service, 1, email, auth.EmailCode(6))
+  let assert Ok(issued) =
+    auth.issue(service, 1, email, auth.EmailCode(challenge.SevenDigits))
+  string.length(issued.answer) |> should.equal(7)
   stop(runtime)
 }
 
@@ -433,37 +438,6 @@ fn increment(clock: Clock) -> Int
 
 @external(erlang, "correio_auth_test_ffi", "parallel")
 fn parallel(count: Int, function: fn() -> a) -> List(a)
-
-pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
-  let clock = clock_new(1000)
-  let assert Ok(runtime) = start_with_clock(1001, fn() { clock_get(clock) })
-  let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(runtime.store, rules)
-  list.repeat(Nil, 1001)
-  |> list.each(fn(_) {
-    let assert Ok(_) = auth.issue(service, Account(1), email, auth.MagicLink)
-  })
-  clock_set(clock, 1030)
-  runtime.store.cleanup() |> should.equal(Ok(1000))
-  runtime.store.cleanup() |> should.equal(Ok(1))
-  runtime.store.cleanup() |> should.equal(Ok(0))
-  stop(runtime)
-}
-
-pub fn cleanup_removes_a_row_when_its_retention_ends_test() {
-  let clock = clock_new(1000)
-  let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
-  let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(runtime.store, rules)
-  let assert Ok(_) = auth.issue(service, Account(7), email, auth.MagicLink)
-  clock_set(clock, 1029)
-  runtime.store.cleanup() |> should.equal(Ok(0))
-  clock_set(clock, 1030)
-  runtime.store.cleanup() |> should.equal(Ok(1))
-  stop(runtime)
-}
 
 pub fn observed_expiry_cannot_be_reversed_by_clock_rollback_test() {
   let clock = clock_new(1000)
@@ -862,15 +836,17 @@ fn await_restart(name: Name(message), failed: Pid) -> Result(Pid, Nil)
 
 fn settled_row(status: store.Status, expires_at: Int) -> store.Row(Int) {
   store.Row(
-    id: "challenge",
-    subject: 1,
-    scope: "app",
-    purpose: "login",
-    destination: email,
-    verifier: "right-verifier",
-    expires_at:,
-    retain_until: 2000,
-    attempts: 3,
+    store.Terms(
+      id: "challenge",
+      subject: 1,
+      scope: "app",
+      purpose: "login",
+      destination: email,
+      verifier: "right-verifier",
+      expires_at:,
+      retain_until: 2000,
+      max_attempts: 3,
+    ),
     status:,
     failed_commands: [],
   )
@@ -905,7 +881,7 @@ pub fn settled_challenge_discloses_its_state_to_the_right_answer_test() {
   let spent = settled_row(store.Spent("first", 1001), 1010)
   let right = fn(command) { verify_command(command, "right-verifier") }
   store.verify_row(spent, right("first"), 1009)
-  |> should.equal(#(spent, Ok(store.Receipt(spent, 1001))))
+  |> should.equal(#(spent, Ok(store.Receipt(spent.terms, 1001))))
   store.verify_row(spent, right("second"), 1009)
   |> should.equal(#(spent, Error(store.Consumed)))
   store.verify_row(spent, right("first"), 1010)

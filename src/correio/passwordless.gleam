@@ -21,7 +21,7 @@ pub opaque type Service(a) {
 /// How the service generates the answer.
 pub type Method {
   MagicLink
-  EmailCode(digits: Int)
+  EmailCode(length: challenge.CodeLength)
 }
 
 /// What the application needs to deliver an issued challenge.
@@ -40,8 +40,6 @@ pub type Issued {
 }
 
 pub type IssueError {
-  /// The method asks for a code length outside 6 through 10 digits.
-  InvalidMethod(challenge.ConfigError)
   InvalidDestination
   StoreFull
   /// The store gave no answer. After `Unavailable`, issue again: nobody
@@ -79,28 +77,20 @@ pub fn issue(
   destination: String,
   method: Method,
 ) -> Result(Issued, IssueError) {
-  use answer <- result.try(case method {
-    MagicLink -> Ok(challenge.random_token())
-    EmailCode(digits) ->
-      challenge.random_code(digits) |> result.map_error(InvalidMethod)
-  })
+  let answer = case method {
+    MagicLink -> challenge.random_token()
+    EmailCode(length) -> challenge.random_code(length)
+  }
   let id = challenge.random_id()
   use now <- result.try(
     service.store.now() |> result.map_error(IssueUnanswered),
   )
-  use command <- result.try(
-    challenge.issue_command(
-      service.config,
-      id,
-      subject,
-      destination,
-      answer,
-      now,
-    )
+  use terms <- result.try(
+    challenge.terms(service.config, id, subject, destination, answer, now)
     |> result.replace_error(InvalidDestination),
   )
-  case service.store.issue(command) {
-    Ok(Ok(Nil)) -> Ok(Issued(id, answer, now, command.expires_at))
+  case service.store.issue(terms) {
+    Ok(Ok(Nil)) -> Ok(Issued(id, answer, now, terms.expires_at))
     Ok(Error(store.Full)) -> Error(StoreFull)
     Error(fault) -> Error(IssueUnanswered(fault))
   }
@@ -164,7 +154,6 @@ pub fn revoke(service: Service(a), id: String) -> Result(Nil, RevokeError) {
 /// can reveal subjects and destinations.
 pub fn describe_issue_error(error: IssueError) -> String {
   case error {
-    InvalidMethod(_) -> "invalid challenge configuration"
     InvalidDestination -> "invalid challenge destination"
     StoreFull -> "challenge storage capacity reached"
     IssueUnanswered(fault) -> describe_fault(fault)

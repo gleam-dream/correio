@@ -1,16 +1,23 @@
 # Migrating from Correio 0.4 to 0.5
 
-Correio 0.5 is a breaking release of the core package and of `correio_postgres`. Stored challenges keep their form, so challenges issued before the upgrade still verify and no database migration is needed.
+Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).
+
+Servers of 0.4 and 0.5 can share the table during a deploy. A challenge is used once, and both count the same guesses until it is used.
+
+- **An answer whose reply was lost on one version cannot be recovered on the other.** The two versions name their commands differently, so the right answer is refused as `Consumed`, and the person requests a new code.
+- A 0.4 server does not count wrong answers on a used challenge, so it lets anyone find the code by guessing. The code gives evidence again only with the browser's own value, so never use one value for several people (section 3).
+- For a used challenge without a guess left, a 0.4 server still answers as before: `Consumed` to the right answer and `WrongAnswer` to a wrong one. Its other challenges and its cleanup are not affected.
+- `challenge.from_stored` in 0.4 refuses such a row as `InconsistentStatus`. This concerns only applications that store the row themselves.
 
 Upgrading from 0.3 or earlier? Follow the [guide kept at the v0.4.0 tag](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) first, then this one.
 
-## 1. Cleanup takes no limit
+## 1. Cleanup moves to the PostgreSQL adapter
 
 Affects applications that call a store's `cleanup`, and custom stores.
 
-**What changed.** `store.Store.cleanup` is `fn() -> Result(Int, Fault)`. One call removes at most 1000 rows past retention and returns how many it removed.
+**What changed.** `store.Store` has no `cleanup`. `correio_postgres.cleanup(pool, timeout_ms)` removes every row past retention in one call and returns how many. The memory store removes its rows by itself.
 
-**Why.** A limit outside 1 through 1000 returned `Capacity`, the fault for a full store, although only the argument was wrong. No caller needs to choose the batch size.
+**Why.** The caller had to choose a limit and repeat the call until nothing was left. A caller who did not repeat it kept rows that hold email addresses.
 
 **Before.**
 
@@ -21,10 +28,10 @@ let assert Ok(removed) = store.cleanup(100)
 **After.**
 
 ```gleam
-let assert Ok(removed) = store.cleanup()
+let assert Ok(removed) = correio_postgres.cleanup(pool, 5000)
 ```
 
-A caller that repeats until everything is removed stops when the result is 0, not when it is below its former limit. A custom store drops the parameter and removes one batch of at most 1000.
+Drop the loop around the old call. `timeout_ms` bounds each statement, which removes at most 1000 rows. When a statement gives no answer, the result is `CleanupStopped(removed, fault)`: `removed` is the number of rows that the statements before it removed, and the last one may have removed up to 1000 more. A custom store drops the `cleanup` field.
 
 ## 2. An SMTP configuration carries its transport in its type
 
@@ -93,7 +100,7 @@ case passwordless.verify(auth, id, email, typed, browser) {
 - **Another browser that sends the right answer to a used challenge is refused** as `Consumed`. So is the same person after the cookie is lost.
 - **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer from the same browser returns the same evidence until then, also when no reply was lost. Keep the record also after the session ended, for example at sign-out. When a recorded identity comes back after its session ended, refuse it, and let the person request a new code.
 - "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess. The same code typed again in the same browser uses no other one.
-- **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every new answer is refused as `Exhausted`, also the right one, and the person requests a new code. A wrong answer that the same browser repeats is still refused as `WrongAnswer`. A custom store that applies `store.verify_row` needs no change for this.
+- **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every new answer is refused as `Exhausted`, also the right one, and the person requests a new code. A wrong answer that the same browser repeats is still refused as `WrongAnswer`. A custom store needs no change for this when it saves every row that `store.verify_row` returns, also for a used challenge. `store_contract` finds one that does not.
 - **Evidence ends when the challenge expires**, ten minutes after issue by default. In 0.4 it could be asked for until retention ended. After expiry the right answer to a used challenge is refused as `Expired`, as for an unused one.
 - After an unanswered `issue` or `revoke`, call it again.
 - An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
@@ -120,4 +127,78 @@ case passwordless.verify(auth, id, email, typed, browser) {
 - `issue` returns `Ok(Ok(Nil))`, or `Ok(Error(store.Full))` when the store is full. It must never replace a stored identifier: answer `Error(store.IncompatibleData)`. `store.same_issue` is gone.
 - `revoke` returns `store.RevokeRefusal`, as `store.revoke_row` does. A challenge that is not stored is `NoSuchChallenge`.
 
-The documentation of `correio/passwordless/store` lists every rule that a store must keep.
+The documentation of `correio/passwordless/store` lists every rule that a store must keep. Run `store_contract.broken_rules` and `store_contract.answers_without_storage` in the tests of the store: each returns an empty list for a sound one.
+
+## 4. A row holds the issued terms apart from the progress
+
+Affects custom stores, and applications that store a `store.Row` with their own codec.
+
+**What changed.** `store.Row` is `Row(terms: Terms(a), status: Status, failed_commands: List(String))`. `store.Terms` holds what was issued, and nothing changes it. It replaces `store.Issue`: a store's `issue` receives the terms, and `store.issued(terms)` gives the first row. `store.Receipt` holds `terms` instead of `row`.
+
+**Why.** An issue command had the fields of a row, and a row stored the attempts that remain beside the failed commands that determine them, so the two could disagree.
+
+**Before.**
+
+```gleam
+row.id
+row.attempts
+```
+
+**After.**
+
+```gleam
+row.terms.id
+store.remaining_attempts(row)
+```
+
+`terms.max_attempts` is the limit, not the count that remains. A codec that stored `attempts` keeps that field:
+
+- It reads a row as `max_attempts: attempts + list.length(failed_commands)`.
+- It writes `store.remaining_attempts(row)`, never `terms.max_attempts`. The reading adds the failed commands, so a written limit would grow at each wrong guess and never stop a person who guesses.
+
+Old and new rows then read the same. The PostgreSQL adapter does this, and its table does not change.
+
+## 5. The length of an email code is a closed type
+
+Affects applications that issue email codes with `passwordless.EmailCode` or `challenge.random_code`, and code that matches every `passwordless.IssueError` or `challenge.ConfigError`.
+
+**What changed.** `EmailCode` takes a `challenge.CodeLength`: `SixDigits`, `SevenDigits`, `EightDigits`, `NineDigits`, or `TenDigits`. `challenge.random_code` takes the same type and returns a `String`, no longer a `Result`. `passwordless.InvalidMethod` and `challenge.InvalidCodeLength` are gone.
+
+**Why.** Any number compiled, so every issue could fail for a length that the application fixed in its source.
+
+**Before.**
+
+```gleam
+passwordless.issue(auth, account, email, passwordless.EmailCode(6))
+let assert Ok(code) = challenge.random_code(8)
+```
+
+**After.**
+
+```gleam
+passwordless.issue(
+  auth,
+  account,
+  email,
+  passwordless.EmailCode(challenge.SixDigits),
+)
+let code = challenge.random_code(challenge.EightDigits)
+```
+
+An application that reads the length from its settings maps the number itself, and refuses one it does not support when it starts.
+
+## The adapters
+
+`correio_postgres` changes with this release (sections 1, 3, and 4). `correio_postmark` and `correio_mailbox` use none of the changed names. Raise each installed adapter to its release for Correio 0.5 in the same change as the `correio` range.
+
+## Checklist for 0.5
+
+- [ ] Call `correio_postgres.cleanup(pool, timeout_ms)` on a schedule, and drop the loop around the old call (section 1).
+- [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
+- [ ] Pass the typed answer and the random value of the browser's sign-in cookie to `verify`, never a value that several people share (section 3).
+- [ ] Keep that value while the challenge lasts, also when the page is opened again (section 3).
+- [ ] After `VerifyUnanswered`, let the person type the answer again. A page for a link sends its answer again (section 3).
+- [ ] Start one session for each `challenge.verification_id`, and record that identity until the challenge expires, also after the session ended. Refuse it when it comes back after that (section 3).
+- [ ] Run `store_contract` in the tests of a custom store (section 3).
+- [ ] Read `row.terms` and `store.remaining_attempts(row)` where code reads a stored row, and write that count where a codec stored `attempts` (section 4).
+- [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 5).

@@ -76,7 +76,15 @@ pub type ConfigError {
   InvalidBinding
   WeakKey
   InvalidPolicy
-  InvalidCodeLength
+}
+
+/// The length of an email code.
+pub type CodeLength {
+  SixDigits
+  SevenDigits
+  EightDigits
+  NineDigits
+  TenDigits
 }
 
 /// Why a stored challenge was refused.
@@ -191,27 +199,26 @@ pub fn issue(
     _, False, _ -> Error(InvalidDestination)
     _, _, False -> Error(InvalidAnswer)
     True, True, True ->
-      issue_command(config, id, subject, destination, answer, now)
-      |> result.map(fn(command) { Challenge(store.issued(command)) })
+      terms(config, id, subject, destination, answer, now)
+      |> result.map(fn(terms) { Challenge(store.issued(terms)) })
       |> result.replace_error(InvalidDestination)
   }
 }
 
-/// The store command that issues a challenge, or an error for an invalid
-/// destination.
+/// The terms of a new challenge, or an error for an invalid destination.
 @internal
-pub fn issue_command(
+pub fn terms(
   config: Config,
   id: String,
   subject: a,
   destination: String,
   answer: String,
   now: Int,
-) -> Result(store.Issue(a), Nil) {
+) -> Result(store.Terms(a), Nil) {
   case valid_binding(destination) {
     False -> Error(Nil)
     True ->
-      Ok(store.Issue(
+      Ok(store.Terms(
         id:,
         subject:,
         scope: config.scope,
@@ -220,7 +227,7 @@ pub fn issue_command(
         verifier: verifier(config, id, destination, answer),
         expires_at: now + config.ttl_ms,
         retain_until: now + config.ttl_ms + config.retention_ms,
-        attempts: config.attempts,
+        max_attempts: config.attempts,
       ))
   }
 }
@@ -243,7 +250,9 @@ pub fn verify(
   answer answer: String,
   now now: Int,
 ) -> #(Challenge(a), Result(Verified(a), store.Refusal)) {
-  case verify_command(config, challenge.row.id, command, destination, answer) {
+  case
+    verify_command(config, challenge.row.terms.id, command, destination, answer)
+  {
     Error(refusal) -> #(challenge, Error(refusal))
     Ok(request) -> {
       let #(row, result) = store.verify_row(challenge.row, request, now)
@@ -264,7 +273,7 @@ pub fn revoke(
   let #(row, result) =
     store.revoke_row(
       challenge.row,
-      revoke_command(config, challenge.row.id),
+      revoke_command(config, challenge.row.terms.id),
       now,
     )
   #(Challenge(row), result)
@@ -286,29 +295,30 @@ pub fn from_stored(
   config: Config,
   stored: store.Row(a),
 ) -> Result(Challenge(a), StoredError) {
+  let terms = stored.terms
   let attempts_ok =
-    stored.attempts >= 0
-    && stored.attempts + list.length(stored.failed_commands) >= 1
-    && stored.attempts + list.length(stored.failed_commands) <= most_attempts
+    terms.max_attempts >= 1
+    && terms.max_attempts <= most_attempts
+    && store.remaining_attempts(stored) >= 0
     && list.all(stored.failed_commands, valid_binding)
     && list.length(list.unique(stored.failed_commands))
     == list.length(stored.failed_commands)
   let status_ok = case stored.status {
     store.Spent(command, at) ->
       valid_binding(command)
-      && at < stored.expires_at
+      && at < terms.expires_at
       && !list.contains(stored.failed_commands, command)
     store.Active | store.Withdrawn | store.TimedOut -> True
   }
-  case stored.scope == config.scope && stored.purpose == config.purpose {
+  case terms.scope == config.scope && terms.purpose == config.purpose {
     False -> Error(ForeignBinding)
     True ->
       case
-        valid_binding(stored.id),
-        valid_binding(stored.destination),
-        valid_verifier(stored.verifier),
-        stored.expires_at < stored.retain_until
-        && stored.retain_until - stored.expires_at <= max_retention_ms,
+        valid_binding(terms.id),
+        valid_binding(terms.destination),
+        valid_verifier(terms.verifier),
+        terms.expires_at < terms.retain_until
+        && terms.retain_until - terms.expires_at <= max_retention_ms,
         attempts_ok,
         status_ok
       {
@@ -324,32 +334,32 @@ pub fn from_stored(
 }
 
 pub fn id(challenge: Challenge(a)) -> String {
-  challenge.row.id
+  challenge.row.terms.id
 }
 
 pub fn expires_at(challenge: Challenge(a)) -> Int {
-  challenge.row.expires_at
+  challenge.row.terms.expires_at
 }
 
 /// After this time the challenge only refuses, so the caller may discard it.
 pub fn retain_until(challenge: Challenge(a)) -> Int {
-  challenge.row.retain_until
+  challenge.row.terms.retain_until
 }
 
 pub fn subject(evidence: Verified(a)) -> a {
-  evidence.receipt.row.subject
+  evidence.receipt.terms.subject
 }
 
 pub fn destination(evidence: Verified(a)) -> String {
-  evidence.receipt.row.destination
+  evidence.receipt.terms.destination
 }
 
 pub fn scope(evidence: Verified(a)) -> String {
-  evidence.receipt.row.scope
+  evidence.receipt.terms.scope
 }
 
 pub fn purpose(evidence: Verified(a)) -> String {
-  evidence.receipt.row.purpose
+  evidence.receipt.terms.purpose
 }
 
 pub fn authenticated_at(evidence: Verified(a)) -> Int {
@@ -359,7 +369,7 @@ pub fn authenticated_at(evidence: Verified(a)) -> Int {
 /// The challenge identifier; use it as the idempotency identity of the
 /// application's session publication.
 pub fn verification_id(evidence: Verified(a)) -> String {
-  evidence.receipt.row.id
+  evidence.receipt.terms.id
 }
 
 /// Impure: 256 bits of cryptographic randomness, URL-safe.
@@ -372,12 +382,15 @@ pub fn random_token() -> String {
   random_bytes_token()
 }
 
-/// Impure: an unbiased email code of 6 through 10 digits.
-pub fn random_code(digits: Int) -> Result(String, ConfigError) {
-  case digits >= 6 && digits <= 10 {
-    True -> Ok(random_digits(digits))
-    False -> Error(InvalidCodeLength)
-  }
+/// Impure: an unbiased email code.
+pub fn random_code(length: CodeLength) -> String {
+  random_digits(case length {
+    SixDigits -> 6
+    SevenDigits -> 7
+    EightDigits -> 8
+    NineDigits -> 9
+    TenDigits -> 10
+  })
 }
 
 // Below the public surface: what `correio/passwordless` needs to apply these

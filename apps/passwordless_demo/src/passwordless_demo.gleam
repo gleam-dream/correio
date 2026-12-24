@@ -367,7 +367,7 @@ fn claim(state: State, job: IssueJob) -> Option(AccountId) {
 fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
   let method = case job.mode {
     Link -> auth.MagicLink
-    Code -> auth.EmailCode(6)
+    Code -> auth.EmailCode(challenge.SixDigits)
   }
   // An address the mail cannot carry ends here, before any challenge or
   // pending flow exists.

@@ -1,6 +1,7 @@
 import correio/challenge
 import correio/passwordless as auth
 import correio/passwordless/store
+import correio/passwordless/store_contract
 import correio_postgres as postgres
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -40,7 +41,10 @@ fn connect() -> Pool {
 /// try. A test that needs a database gets a pool whose connection is open, so
 /// its time limits measure the store and not the connection.
 fn connect_to(url: String) -> Pool {
-  let pool = start_pool(url)
+  connected(start_pool(url, 1))
+}
+
+fn connected(pool: Pool) -> Pool {
   wait_for_connection(pool.data, 100) |> should.be_true
   pool
 }
@@ -56,10 +60,10 @@ fn wait_for_connection(db: pog.Connection, remaining: Int) -> Bool {
   }
 }
 
-fn start_pool(url: String) -> Pool {
+fn start_pool(url: String, connections: Int) -> Pool {
   let name = process.new_name("correio_pg_test")
   let assert Ok(config) = pog.url_config(name, url)
-  let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
+  let assert Ok(started) = config |> pog.pool_size(connections) |> pog.start
   Pool(started.pid, started.data, name)
 }
 
@@ -126,7 +130,7 @@ pub fn database_sequential_native_codec_binding_and_reuse_test() {
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let service = service(db)
   let assert Ok(issued) =
-    auth.issue(service, Account(7), email, auth.EmailCode(6))
+    auth.issue(service, Account(7), email, auth.EmailCode(challenge.SixDigits))
   auth.verify(
     service,
     issued.id,
@@ -278,7 +282,7 @@ pub fn database_guesses_at_a_used_challenge_are_limited_test() {
   }
   list.each([list.map, parallel], fn(ask) {
     let assert Ok(issued) =
-      auth.issue(svc, Account(7), email, auth.EmailCode(6))
+      auth.issue(svc, Account(7), email, auth.EmailCode(challenge.SixDigits))
     lose(svc_store, issued.id, issued.answer)
     let replies = ask(pools, guess(issued.id))
     list.count(replies, fn(reply) {
@@ -326,7 +330,8 @@ pub fn database_lost_answer_is_recognised_by_the_browser_test() {
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let backing = postgres.new(db.name, codec())
   let svc = service(db)
-  let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.EmailCode(6))
+  let assert Ok(issued) =
+    auth.issue(svc, Account(7), email, auth.EmailCode(challenge.SixDigits))
   list.each(["typo", issued.answer, "typo", "other typo"], lose(
     backing,
     issued.id,
@@ -489,22 +494,66 @@ fn store_rows(db: Pool, past past: Int, retained retained: Int) -> Nil {
   Nil
 }
 
-pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
+pub fn cleanup_removes_every_row_past_retention_test() {
   let db = connect()
-  store_rows(db, past: 1001, retained: 1)
-  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1000))
-  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1))
-  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(0))
+  store_rows(db, past: 2001, retained: 1)
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(2001))
+  stored_rows(db) |> should.equal(1)
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(0))
   stop_pool(db.pid)
 }
 
-/// Cleanup may run inside a request, so its cost follows the rows it removes
+fn stored_rows(db: Pool) -> Int {
+  let assert Ok(pog.Returned(_, [count])) =
+    pog.query("select count(*) from ecarta_challenges")
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(db.data)
+  count
+}
+
+/// The first statement commits, and the second one fails on the last row.
+pub fn cleanup_that_stops_says_what_it_removed_test() {
+  let db = connect()
+  store_rows(db, past: 1500, retained: 0)
+  let run = fn(sql) {
+    let assert Ok(_) = pog.query(sql) |> pog.execute(db.data)
+    Nil
+  }
+  run(
+    "update ecarta_challenges set retain_until_ms = 3 where id = lpad('1500', 43, '0')",
+  )
+  run(
+    "create function refuse_delete() returns trigger language plpgsql as
+    $$ begin raise exception 'refused' using errcode = '53000'; end $$",
+  )
+  run(
+    "create trigger refuse_delete before delete on ecarta_challenges
+    for each row when (old.retain_until_ms = 3) execute function refuse_delete()",
+  )
+  postgres.cleanup(db.name, 5000)
+  |> should.equal(Error(postgres.CleanupStopped(1000, store.Unavailable)))
+  stored_rows(db) |> should.equal(500)
+  run("drop function refuse_delete cascade")
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(500))
+  stop_pool(db.pid)
+}
+
+pub fn cleanup_refuses_a_timeout_outside_its_range_test() {
+  let db = unreachable()
+  list.each([0, 60_001], fn(timeout) {
+    postgres.cleanup(db.name, timeout)
+    |> should.equal(Error(postgres.CleanupNotStarted(postgres.InvalidTimeout)))
+  })
+  stop_pool(db.pid)
+}
+
+/// Its cost follows the rows it removes
 /// and never the rows the table retains.
 pub fn cleanup_reads_no_retained_rows_test() {
   let db = connect()
   store_rows(db, past: 5, retained: 5000)
   let before = retention_entries_read(db)
-  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(5))
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(5))
   let read = retention_entries_read(db) - before
   { read >= 5 && read < 100 } |> should.be_true
   stop_pool(db.pid)
@@ -532,15 +581,17 @@ pub fn concurrent_cleanups_never_wait_or_count_a_row_twice_test() {
   store_rows(db, past: 1501, retained: 0)
   // A row that another transaction holds is left for a later call.
   let lock = lock_row(other, string.repeat("0", 42) <> "1")
-  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1000))
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(1500))
   process.send(lock.release, Nil)
   process.receive(lock.completed, 5000) |> should.equal(Ok(Nil))
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(1))
+  store_rows(db, past: 2500, retained: 0)
   parallel([db, other], fn(pool) {
-    let assert Ok(removed) = postgres.new(pool.name, codec()).cleanup()
+    let assert Ok(removed) = postgres.cleanup(pool.name, 5000)
     removed
   })
   |> int.sum
-  |> should.equal(501)
+  |> should.equal(2500)
   stop_pool(other.pid)
   stop_pool(db.pid)
 }
@@ -561,7 +612,7 @@ pub fn database_codec_mismatch_and_cleanup_test() {
     )
     |> pog.parameter(pog.text(issued.id))
     |> pog.execute(db.data)
-  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1))
+  postgres.cleanup(db.name, 5000) |> should.equal(Ok(1))
   stop_pool(db.pid)
 }
 
@@ -681,8 +732,8 @@ pub fn challenge_survives_pool_restart_and_stopped_pool_is_typed_test() {
   let backing = postgres.new(first.name, codec())
   stop_pool(first.pid)
   backing.now() |> should.equal(Error(store.Unavailable))
-  postgres.new(first.name, codec()).cleanup()
-  |> should.equal(Error(store.Unavailable))
+  postgres.cleanup(first.name, 5000)
+  |> should.equal(Error(postgres.CleanupStopped(0, store.Unavailable)))
   postgres.migrate(first.data) |> should.be_error
   let restarted = connect()
   let assert Ok(evidence) =
@@ -701,7 +752,7 @@ const absent = "0000000000000000000000000000000000000000000"
 
 fn unreachable() -> Pool {
   // Nothing listens on port 1, so the pool never holds a connection.
-  start_pool("postgres://app@127.0.0.1:1/app")
+  start_pool("postgres://app@127.0.0.1:1/app", 1)
 }
 
 fn unmigrated() -> Pool {
@@ -723,7 +774,7 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
   |> should.equal(Error(store.Unavailable))
   backing.revoke(store.Revoke(absent, "test", "login"))
   |> should.equal(Error(store.Unavailable))
-  backing.issue(store.Issue(
+  backing.issue(store.Terms(
     absent,
     Account(1),
     "test",
@@ -735,8 +786,8 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
     5,
   ))
   |> should.equal(Error(store.Unavailable))
-  postgres.new(db.name, codec()).cleanup()
-  |> should.equal(Error(store.Unavailable))
+  postgres.cleanup(db.name, 5000)
+  |> should.equal(Error(postgres.CleanupStopped(0, store.Unavailable)))
   auth.revoke(service(db), absent)
   |> unanswered_revoke(store.Unavailable)
   stop_pool(db.pid)
@@ -748,8 +799,8 @@ pub fn missing_schema_is_a_definite_fault_test() {
     auth.issue(service(db), Account(1), email, auth.MagicLink)
   auth.revoke(service(db), absent)
   |> unanswered_revoke(store.IncompatibleData)
-  postgres.new(db.name, codec()).cleanup()
-  |> should.equal(Error(store.IncompatibleData))
+  postgres.cleanup(db.name, 5000)
+  |> should.equal(Error(postgres.CleanupStopped(0, store.IncompatibleData)))
   // The rolled-back transaction left the connection usable.
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let assert Ok(_) = auth.issue(service(db), Account(1), email, auth.MagicLink)
@@ -770,6 +821,55 @@ fn unanswered_revoke(
 ) -> Nil {
   let assert Error(auth.RevokeUnanswered(fault)) = result
   fault |> should.equal(expected)
+}
+
+/// The `attempts` column holds the tries that remain. A row holds the limit and
+/// the failed commands instead. These two tests fix the conversion each way.
+pub fn a_saved_row_stores_the_tries_that_remain_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let service = service(db)
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
+  let column = fn() {
+    let assert Ok(pog.Returned(_, [found])) =
+      pog.query(
+        "select attempts, cardinality(failed_commands) from ecarta_challenges where id = $1",
+      )
+      |> pog.parameter(pog.text(issued.id))
+      |> pog.returning({
+        use attempts <- decode.field(0, decode.int)
+        use failed <- decode.field(1, decode.int)
+        decode.success(#(attempts, failed))
+      })
+      |> pog.execute(db.data)
+    found
+  }
+  let #(limit, failed) = column()
+  failed |> should.equal(0)
+  auth.verify(service, issued.id, email, "wrong", browser)
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  column() |> should.equal(#(limit - 1, 1))
+  stop_pool(db.pid)
+}
+
+pub fn a_loaded_row_allows_the_tries_that_remain_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let service = service(db)
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
+  let assert Ok(_) =
+    pog.query(
+      "update ecarta_challenges set attempts = 1, failed_commands = array['a','b'] where id = $1",
+    )
+    |> pog.parameter(pog.text(issued.id))
+    |> pog.execute(db.data)
+  let wrong = fn() {
+    let guess = challenge.random_token()
+    auth.verify(service, issued.id, email, guess, browser)
+  }
+  wrong() |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  wrong() |> should.equal(Error(auth.Refused(store.Exhausted)))
+  stop_pool(db.pid)
 }
 
 /// Replacing a stored identifier would make a used challenge active again.
@@ -810,4 +910,18 @@ pub fn a_subject_the_codec_changes_is_not_stored_test() {
   |> auth.issue("Person", email, auth.MagicLink)
   |> should.equal(Error(auth.IssueUnanswered(store.IncompatibleData)))
   stop_pool(db.pid)
+}
+
+pub fn the_store_keeps_every_rule_test() {
+  // One connection would put the commands in sequence without the row lock.
+  let db = connected(start_pool(database_url(), 8))
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  store_contract.broken_rules(postgres.new(db.name, codec()), Account(7))
+  |> should.equal([])
+  stop_pool(db.pid)
+  store_contract.answers_without_storage(
+    postgres.new(db.name, codec()),
+    Account(7),
+  )
+  |> should.equal([])
 }

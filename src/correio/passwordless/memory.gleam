@@ -6,7 +6,7 @@
 //// reply was lost also gets `Missing`, although it may have been right.
 ////
 //// The store process removes rows past retention on its own timer, so an
-//// application need not schedule `cleanup`. Capacity still bounds retained
+//// application schedules nothing. Capacity still bounds retained
 //// rows: rate-limit issuance per destination and origin in the application.
 
 import correio/passwordless/store
@@ -132,16 +132,16 @@ pub fn supervised(config: Config(a)) -> ChildSpecification(store.Store(a)) {
 pub fn store(name: Name(Message(a))) -> store.Store(a) {
   store.Store(
     now: fn() { call(name, observe) },
-    issue: fn(command) {
+    issue: fn(terms) {
       call(name, fn(state: State(a)) {
         let #(state, now) = observe(state)
-        case dict.has_key(state.rows, command.id) {
+        case dict.has_key(state.rows, terms.id) {
           True -> #(state, Error(store.IncompatibleData))
           False -> {
             let state = make_room(state, now)
             case dict.size(state.rows) >= state.capacity {
               True -> #(state, Ok(Error(store.Full)))
-              False -> #(insert(state, store.issued(command)), Ok(Ok(Nil)))
+              False -> #(insert(state, store.issued(terms)), Ok(Ok(Nil)))
             }
           }
         }
@@ -160,7 +160,6 @@ pub fn store(name: Name(Message(a))) -> store.Store(a) {
         store.NoSuchChallenge,
       )
     },
-    cleanup: fn() { call(name, remove_batch) },
   )
 }
 
@@ -198,18 +197,26 @@ fn observe(state: State(a)) -> #(State(a), Int) {
 fn insert(state: State(a), row: store.Row(a)) -> State(a) {
   State(
     ..state,
-    rows: dict.insert(state.rows, row.id, row),
-    expiries: index_insert(state.expiries, row.expires_at, row.id),
-    retentions: index_insert(state.retentions, row.retain_until, row.id),
+    rows: dict.insert(state.rows, row.terms.id, row),
+    expiries: index_insert(state.expiries, row.terms.expires_at, row.terms.id),
+    retentions: index_insert(
+      state.retentions,
+      row.terms.retain_until,
+      row.terms.id,
+    ),
   )
 }
 
 fn remove(state: State(a), row: store.Row(a)) -> State(a) {
   State(
     ..state,
-    rows: dict.delete(state.rows, row.id),
-    expiries: index_delete(state.expiries, row.expires_at, row.id),
-    retentions: index_delete(state.retentions, row.retain_until, row.id),
+    rows: dict.delete(state.rows, row.terms.id),
+    expiries: index_delete(state.expiries, row.terms.expires_at, row.terms.id),
+    retentions: index_delete(
+      state.retentions,
+      row.terms.retain_until,
+      row.terms.id,
+    ),
   )
 }
 
