@@ -79,9 +79,8 @@ type Mode {
 }
 
 type Verification {
-  /// The answer of an opened link, and what `verify` gave to keep when the
-  /// store gave no answer.
-  Awaiting(link_answer: String, unanswered: Option(auth.Unanswered))
+  /// Holds the answer of an opened link, or nothing for a code.
+  Awaiting(link_answer: String)
   Confirmed(challenge.Verified(AccountId))
 }
 
@@ -399,7 +398,7 @@ fn record_and_send(
       job.browser,
       challenge.random_token(),
       job.mode,
-      Awaiting("", None),
+      Awaiting(""),
       issued.expires_at,
     )
   // The pending state exists before the mail does, so a link opened as soon
@@ -501,8 +500,7 @@ fn landing(
         True -> {
           let pending =
             Pending(..pending, verification: case pending.verification {
-              Awaiting(unanswered:, ..) ->
-                Awaiting(field(fields, "answer"), unanswered)
+              Awaiting(_) -> Awaiting(field(fields, "answer"))
               Confirmed(_) as confirmed -> confirmed
             })
           #(
@@ -541,49 +539,50 @@ fn confirm_page(
   }
 }
 
-/// Each visit starts a new pending state. A reload by the same browser keeps
-/// what an unanswered verification gave to keep; another browser gets nothing.
+/// A browser that already has this challenge keeps its value, so the store
+/// recognises a code that it types again. Any other browser gets its own.
 fn code_page(
   state: State,
   request: Request(String),
 ) -> #(State, Response(String)) {
   let id = query(request) |> field("id")
-  let found =
-    state.pending
-    |> dict.values
-    |> list.find(fn(pending) { pending.id == id && pending.mode == Code })
-  case found, dict.size(state.pending) < most_pending {
-    Ok(pending), True -> {
-      let unanswered = case
-        dict.get(state.pending, cookie_value(request, "browser"))
-      {
-        Ok(Pending(id: same, verification: Awaiting(unanswered:, ..), ..))
-          if same == id
-        -> unanswered
-        _ -> None
+  let known = dict.get(state.pending, cookie_value(request, "browser"))
+  let found = case known {
+    Ok(pending) if pending.id == id && pending.mode == Code -> Ok(pending)
+    _ ->
+      case dict.size(state.pending) < most_pending {
+        True ->
+          dict.values(state.pending)
+          |> list.find(fn(pending) { pending.id == id && pending.mode == Code })
+          |> result.map(fn(pending) {
+            Pending(
+              ..pending,
+              browser: challenge.random_token(),
+              csrf: challenge.random_token(),
+              verification: Awaiting(""),
+            )
+          })
+        False -> Error(Nil)
       }
-      let browser = challenge.random_token()
-      let pending =
-        Pending(
-          ..pending,
-          browser:,
-          csrf: challenge.random_token(),
-          verification: Awaiting("", unanswered),
-        )
-      let state =
-        State(..state, pending: dict.insert(state.pending, browser, pending))
-      #(
-        state,
-        Response(
-          200,
-          [#("set-cookie", cookie("browser", browser)), ..security_headers()],
-          "<form method=post action=/confirm><input type=hidden name=csrf value="
-            <> pending.csrf
-            <> "><input name=answer><button>Sign in with code</button></form>",
-        ),
-      )
-    }
-    _, _ -> #(state, response(403, "Request refused"))
+  }
+  case found {
+    Ok(pending) -> #(
+      State(
+        ..state,
+        pending: dict.insert(state.pending, pending.browser, pending),
+      ),
+      Response(
+        200,
+        [
+          #("set-cookie", cookie("browser", pending.browser)),
+          ..security_headers()
+        ],
+        "<form method=post action=/confirm><input type=hidden name=csrf value="
+          <> pending.csrf
+          <> "><input name=answer><button>Sign in with code</button></form>",
+      ),
+    )
+    Error(_) -> #(state, response(403, "Request refused"))
   }
 }
 
@@ -606,7 +605,7 @@ fn confirm(
         True ->
           case pending.verification {
             Confirmed(evidence) -> publish(state, pending, evidence, request)
-            Awaiting(link_answer, unanswered) -> {
+            Awaiting(link_answer) -> {
               let answer = case pending.mode {
                 Code -> field(fields, "answer")
                 Link -> link_answer
@@ -617,7 +616,7 @@ fn confirm(
                   pending.id,
                   state.account.email,
                   answer,
-                  unanswered,
+                  browser,
                 )
               {
                 Ok(evidence) -> publish(state, pending, evidence, request)
@@ -625,17 +624,10 @@ fn confirm(
                   state,
                   response(403, "Challenge refused"),
                 )
-                Error(auth.VerifyUnanswered(unanswered, _)) -> {
-                  let verification = Awaiting(link_answer, Some(unanswered))
-                  let pending = Pending(..pending, verification:)
-                  #(
-                    State(
-                      ..state,
-                      pending: dict.insert(state.pending, browser, pending),
-                    ),
-                    response(503, "Verification pending; retry confirmation"),
-                  )
-                }
+                Error(auth.VerifyUnanswered(_)) -> #(
+                  state,
+                  response(503, "Verification pending; retry confirmation"),
+                )
               }
             }
           }

@@ -4,7 +4,8 @@ Correio 0.5 is a breaking release of the core package and of `correio_postgres`.
 
 Servers of 0.4 and 0.5 can share the table during a deploy. A challenge is used once, and both count the same guesses until it is used.
 
-- **While a 0.4 server still shares the table, keep the `Unanswered` value only with the browser that submitted the answer.** A 0.4 server does not count wrong answers on a used challenge, so it lets anyone find the code by guessing.
+- **An answer whose reply was lost on one version cannot be recovered on the other.** The two versions name their commands differently, so the right answer is refused as `Consumed`, and the person requests a new code.
+- A 0.4 server does not count wrong answers on a used challenge, so it lets anyone find the code by guessing. The code gives evidence again only with the browser's own value, so never use one value for several people (section 3).
 - For a used challenge without a guess left, a 0.4 server still answers as before: `Consumed` to the right answer and `WrongAnswer` to a wrong one. Its other challenges and its cleanup are not affected.
 - `challenge.from_stored` in 0.4 refuses such a row as `InconsistentStatus`. This concerns only applications that store the row themselves.
 
@@ -64,11 +65,11 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
 }
 ```
 
-## 3. Verification takes the kept value
+## 3. Verification takes the browser's value
 
 Affects every caller of `passwordless.verify`, callers that handle unknown or failed outcomes, callers that read `issued.challenge`, and custom stores.
 
-**What changed.** `verify` takes one more argument. When the store gives no answer, `verify` returns `VerifyUnanswered` with a value to keep, and the application passes that value when the person answers again. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
+**What changed.** `verify` takes one more argument: the random value that the application keeps in the browser's sign-in cookie. When the store gives no answer, `verify` returns `VerifyUnanswered`, and the person types the answer again in the same browser. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
 
 **Why.** A verification could consume the challenge and lose its reply. If the store was then unavailable during `recover_verify`, the answer was `VerifyFailed`, which read as "nothing was written", and the next `verify` refused the right answer as already used. `IssueUnknown` also held the login code, so printing it showed the code.
 
@@ -86,18 +87,19 @@ case passwordless.verify(auth, challenge.id(issued.challenge), email, answer) {
 **After.**
 
 ```gleam
-case passwordless.verify(auth, id, email, typed, pending.unanswered) {
+case passwordless.verify(auth, id, email, typed, browser) {
   Ok(evidence) -> sign_in(evidence)
   Error(passwordless.Refused(reason)) -> refuse(reason)
-  Error(passwordless.VerifyUnanswered(unanswered, _)) -> keep(unanswered)
+  Error(passwordless.VerifyUnanswered(_)) -> ask_for_the_code_again()
 }
 ```
 
-- **`pending.unanswered` is an `Option(passwordless.Unanswered)`**, and `None` at first. Replace it only when `verify` gives a new value, and keep it after every other result, `WrongAnswer` too.
-- **Ask for the answer again after `VerifyUnanswered`.** The kept value gives no evidence by itself. With it, the same answer is the same question and returns its evidence, and another answer is judged as a new one. A page that posts without the answer after an outage must now send it.
-- **Keep the value with the pending sign-in of the browser**, such as behind that browser's random cookie. A second browser that types the right answer with it gets the evidence of the first one's verification.
-- **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer returns the same evidence until then. A record that goes with the session, for example at sign-out, lets it start another.
-- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
+- **`browser` is a random value that only this browser has.** Pass the one that your sign-in cookie already holds. If there is none, make one with `challenge.random_token` before the first answer. Keep it while the challenge lasts, also when the page is opened again.
+- **Never pass a value that several people share**, such as a constant or an application's identifier. One link could then sign in twice, though never without the right answer. The library cannot detect that. It refuses a value shorter than 22 bytes as `Malformed`, and that uses no guess.
+- **Ask for the answer again after `VerifyUnanswered`.** The same browser with the same answer asks the same question and gets its evidence. Another answer is judged as a new one. A page that posts without the answer after an outage must now send it.
+- **Another browser that sends the right answer to a used challenge is refused** as `Consumed`. So is the same person after the cookie is lost.
+- **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer from the same browser returns the same evidence until then, also when no reply was lost. A record that goes with the session, for example at sign-out, lets it start another.
+- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess. The same code typed again in the same browser uses no other one.
 - **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every answer is refused as `Exhausted`, and the person requests a new code. A custom store needs no change for this when it saves every row that `store.verify_row` returns, also for a used challenge. `store_contract` finds one that does not.
 - **Evidence ends when the challenge expires**, ten minutes after issue by default. In 0.4 it could be asked for until retention ended. After expiry the right answer to a used challenge is refused as `Expired`, as for an unused one.
 - After an unanswered `issue` or `revoke`, call it again.
@@ -107,7 +109,7 @@ case passwordless.verify(auth, id, email, typed, pending.unanswered) {
 | --------------------------------------------------------- | ---------------------------------------------------------------- |
 | `Issued(a)`, `issued.challenge`                           | `Issued`, `issued.id`, `issued.expires_at`                       |
 | `VerifyError(a)`, `IssueError(a)`, `RevokeError(a)`       | `VerifyError`, `IssueError`, `RevokeError`                       |
-| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(unanswered, fault)`                            |
+| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(fault)`                                        |
 | `IssueFailed(store.Capacity)`                             | `StoreFull`                                                      |
 | `IssueFailed(fault)`, `IssueUnknown(recovery)`            | `IssueUnanswered(fault)`                                         |
 | `InvalidIssue(challenge.InvalidDestination)`              | `InvalidDestination`                                             |
@@ -193,8 +195,8 @@ An application that reads the length from its settings maps the number itself, a
 
 - [ ] Call `correio_postgres.cleanup(pool, timeout_ms)` on a schedule, and drop the loop around the old call (section 1).
 - [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
-- [ ] Pass the typed answer and the kept value to `verify`, and replace the kept value only when `verify` gives a new one (section 3).
-- [ ] Keep that value with the pending sign-in of the browser (section 3).
+- [ ] Pass the typed answer and the random value of the browser's sign-in cookie to `verify`, never a value that several people share (section 3).
+- [ ] Keep that value while the challenge lasts, also when the page is opened again (section 3).
 - [ ] After `VerifyUnanswered`, let the person type the answer again. A page for a link sends its answer again (section 3).
 - [ ] Start one session for each `challenge.verification_id`, and record that identity until the challenge expires (section 3).
 - [ ] Run `store_contract` in the tests of a custom store (section 3).

@@ -50,6 +50,7 @@
 
 import correio/passwordless/store
 import gleam/bit_array
+import gleam/bool
 import gleam/list
 import gleam/result
 import gleam/string
@@ -418,10 +419,32 @@ pub fn verify_command(
   }
 }
 
-/// The wrong answers this configuration allows.
+/// The command of one browser with one answer. Its identity is derived from
+/// `browser` and the keyed verifier, so asking again is the same command. The
+/// verifier covers the challenge, destination, scope and purpose.
 @internal
-pub fn max_attempts(config: Config) -> Int {
-  config.attempts
+pub fn browser_command(
+  config: Config,
+  id: String,
+  destination: String,
+  answer: String,
+  browser: String,
+) -> Result(store.Verify, store.Refusal) {
+  let size = bit_array.byte_size(bit_array.from_string(browser))
+  use <- bool.guard(size < 22, Error(store.Malformed))
+  // Passed as the command first, so its other bounds are checked there.
+  use asked <- result.map(verify_command(
+    config,
+    id,
+    browser,
+    destination,
+    answer,
+  ))
+  // The PostgreSQL table holds identities of 43 characters, here 172 bits.
+  let command =
+    config.sign(["correio-command-v1", browser, asked.verifier])
+    |> string.slice(0, 43)
+  store.Verify(..asked, command:)
 }
 
 /// The store command that revokes challenge `id`.

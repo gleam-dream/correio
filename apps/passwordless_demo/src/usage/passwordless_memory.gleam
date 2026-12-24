@@ -6,7 +6,6 @@ import correio/passwordless
 import correio/passwordless/memory
 import correio/passwordless/store
 import gleam/erlang/process
-import gleam/option.{None, Some}
 import gleam/otp/static_supervisor as supervisor
 
 /// Correio is generic over the application's subject type.
@@ -59,8 +58,11 @@ pub fn run() -> Nil {
       passwordless.EmailCode(challenge.EightDigits),
     )
   let answer = issued.answer
+  // The application makes one random value for each browser and keeps it in the
+  // sign-in cookie. Never use one value for several people.
+  let browser = challenge.random_token()
   let verify = fn(destination, answer) {
-    passwordless.verify(auth, issued.id, destination, answer, None)
+    passwordless.verify(auth, issued.id, destination, answer, browser)
   }
 
   // A wrong answer or a changed destination is refused with a typed reason.
@@ -78,8 +80,20 @@ pub fn run() -> Nil {
   // session fails and must be retried with the retained evidence.
   assert challenge.verification_id(evidence) != ""
 
-  // A challenge is single use.
-  assert_refused(verify("alice@example.com", answer), store.Consumed)
+  // A challenge is single use: another browser gets nothing. The same browser
+  // gets the same evidence, with the same verification id, until it expires.
+  assert_refused(
+    passwordless.verify(
+      auth,
+      issued.id,
+      "alice@example.com",
+      answer,
+      challenge.random_token(),
+    ),
+    store.Consumed,
+  )
+  let assert Ok(again) = verify("alice@example.com", answer)
+  assert challenge.verification_id(again) == challenge.verification_id(evidence)
   // Only the right answer learns that: a wrong one reveals nothing about the
   // challenge's state.
   assert_refused(verify("alice@example.com", "00000000"), store.WrongAnswer)
@@ -95,7 +109,7 @@ pub fn run() -> Nil {
   let link_id = link.id
   let assert Ok(Nil) = passwordless.revoke(auth, link_id)
   assert_refused(
-    passwordless.verify(auth, link_id, "bob@example.com", link.answer, None),
+    passwordless.verify(auth, link_id, "bob@example.com", link.answer, browser),
     store.Revoked,
   )
 
@@ -103,8 +117,8 @@ pub fn run() -> Nil {
   assert challenge.new("example-app", "login", <<1, 2, 3>>)
     == Error(challenge.WeakKey)
 
-  // A store that gives no answer may still have consumed the challenge. Keep
-  // the value it returns with the pending sign-in of the browser.
+  // A store that gives no answer may still have consumed the challenge. The
+  // person types the code again in the same browser, and gets the evidence.
   let lost = process.new_subject()
   let unreliable =
     passwordless.new(losing_a_reply(memory.store(challenges), lost), config)
@@ -115,25 +129,22 @@ pub fn run() -> Nil {
       "carol@example.com",
       passwordless.EmailCode(challenge.EightDigits),
     )
-  let verify = fn(typed, unanswered) {
+  let verify = fn(typed) {
     passwordless.verify(
       unreliable,
       pending.id,
       "carol@example.com",
       typed,
-      unanswered,
+      browser,
     )
   }
   process.send(lost, Nil)
-  let assert Error(passwordless.VerifyUnanswered(unanswered, _)) =
-    verify(pending.answer, None)
-  // The kept value gives nothing to another answer, and is still kept.
-  assert_refused(verify("00000000", Some(unanswered)), store.WrongAnswer)
-  // The same answer is the same question, so it gets its evidence.
-  let assert Ok(evidence) = verify(pending.answer, Some(unanswered))
+  assert verify(pending.answer)
+    == Error(passwordless.VerifyUnanswered(store.Unavailable))
+  // A wrong answer in between gives nothing and loses nothing.
+  assert_refused(verify("00000000"), store.WrongAnswer)
+  let assert Ok(evidence) = verify(pending.answer)
   assert challenge.subject(evidence) == AccountId(9)
-  // Without the kept value it is a new question, asked too late.
-  assert_refused(verify(pending.answer, None), store.Consumed)
 }
 
 fn assert_refused(
