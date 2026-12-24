@@ -93,15 +93,29 @@ pub fn the_right_answer_yields_evidence_once_test() {
 
 pub fn a_retry_of_the_spending_command_returns_the_original_receipt_test() {
   let #(spent, _) = verify(issued(), "first", answer, 1005)
-  // Later, and even after expiry, while retention lasts.
-  let #(unchanged, result) = verify(spent, "first", answer, 1050)
+  // Until the challenge expires.
+  let #(unchanged, result) = verify(spent, "first", answer, 1009)
   unchanged |> should.equal(spent)
   let assert Ok(evidence) = result
   challenge.authenticated_at(evidence) |> should.equal(1005)
-  // At the end of retention every proven caller learns only expiry.
-  verify(spent, "first", answer, 1110).1
-  |> refusal
-  |> should.equal(Error(store.Expired))
+}
+
+/// Once expired, a used challenge replies and changes as an unused one, to the
+/// right answer and to a wrong one.
+pub fn an_expired_challenge_does_not_show_that_it_was_used_test() {
+  let unused = issued()
+  let #(used, _) = verify(unused, "first", answer, 1005)
+  use now <- list.each([1010, 1109, 1110])
+  use #(command, given, reply) <- list.each([
+    #("first", answer, store.Expired),
+    #("other", answer, store.Expired),
+    #("other", "000000", store.WrongAnswer),
+  ])
+  let #(used_after, used_reply) = verify(used, command, given, now)
+  let #(unused_after, unused_reply) = verify(unused, command, given, now)
+  used_reply |> should.equal(Error(reply))
+  unused_reply |> should.equal(Error(reply))
+  { used_after == used } |> should.equal(unused_after == unused)
 }
 
 pub fn wrong_answers_count_to_lockout_test() {
@@ -275,6 +289,7 @@ pub fn the_service_and_the_pure_core_agree_test() {
       #(1003, email, "right"),
       #(1004, email, "right"),
       #(1005, email, "000000"),
+      #(1010, email, "right"),
     ],
     // Lockout.
     [

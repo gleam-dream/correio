@@ -223,12 +223,7 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
       )
     })
   wait_for_lock(admin.data, 100) |> should.be_true
-  let assert Ok(_) =
-    pog.query(
-      "select pg_sleep(greatest(0, ($1 - floor(extract(epoch from clock_timestamp()) * 1000)::bigint)::double precision / 1000) + 0.02)::text",
-    )
-    |> pog.parameter(pog.int(issued.expires_at))
-    |> pog.execute(admin.data)
+  wait_for_time(admin.data, issued.expires_at)
   process.send(lock.release, Nil)
   let assert Ok(outcome) = process.receive(reply, 5000)
   outcome |> should.equal(Error(auth.Refused(store.Expired)))
@@ -236,6 +231,32 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
   stop_pool(verifier.pid)
   stop_pool(locker.pid)
   stop_pool(admin.pid)
+}
+
+/// Waits until the database clock reaches `time`.
+fn wait_for_time(db: pog.Connection, time: Int) -> Nil {
+  let assert Ok(_) =
+    pog.query(
+      "select pg_sleep(greatest(0, ($1 - floor(extract(epoch from clock_timestamp()) * 1000)::bigint)::double precision / 1000) + 0.02)::text",
+    )
+    |> pog.parameter(pog.int(time))
+    |> pog.execute(db)
+  Nil
+}
+
+pub fn a_used_challenge_returns_its_evidence_until_it_expires_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let svc = service_with_policy(db, 1000, 5, 20_000)
+  let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
+  let attempt = auth.attempt(svc, issued.id, email, issued.answer)
+  let assert Ok(_) = auth.verify(svc, attempt)
+  wait_for_time(db.data, issued.expires_at - 200)
+  let assert Ok(_) = auth.verify(svc, attempt)
+  wait_for_time(db.data, issued.expires_at)
+  auth.verify(svc, attempt)
+  |> should.equal(Error(auth.Refused(store.Expired)))
+  stop_pool(db.pid)
 }
 
 /// The configured timeout bounds a wait for a row lock inside a

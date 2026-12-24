@@ -27,7 +27,7 @@
   (
     slug: "term-retention",
     title: [Retention],
-    body: [The interval during which terminal challenge records preserve replay refusal and the receipts of repeated attempts after their authentication opportunity ends.],
+    body: [The interval after expiry during which a stored challenge still tells the right answer that it expired or was revoked. It gives no evidence.],
   ),
   (
     slug: "term-attempt-budget",

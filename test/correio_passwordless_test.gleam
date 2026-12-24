@@ -135,7 +135,7 @@ fn lose_first(
   }
 }
 
-pub fn unknown_acknowledgement_recovers_original_receipt_after_expiry_test() {
+pub fn unknown_acknowledgement_recovers_original_receipt_until_expiry_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(20, fn() { clock_get(clock) })
   let backing = runtime.store
@@ -146,11 +146,14 @@ pub fn unknown_acknowledgement_recovers_original_receipt_after_expiry_test() {
   let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
   let recovery = auth.attempt(service, issued.id, email, issued.answer)
   let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  clock_set(clock, 1050)
+  clock_set(clock, 1009)
   let assert Ok(evidence) = auth.verify(service, recovery)
   challenge.authenticated_at(evidence) |> should.equal(1000)
   let assert Ok(again) = auth.verify(service, recovery)
   challenge.authenticated_at(again) |> should.equal(1000)
+  clock_set(clock, 1010)
+  auth.verify(service, recovery)
+  |> should.equal(Error(auth.Refused(store.Expired)))
   stop(runtime)
 }
 
@@ -493,7 +496,7 @@ pub fn full_store_evicts_expired_unconsumed_challenges_test() {
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   auth.issue(service, Account(3), email, auth.MagicLink)
   |> should.equal(Error(auth.StoreFull))
-  // Both challenges are past validity and far inside receipt retention.
+  // Both challenges have expired, and are far inside their retention.
   clock_set(clock, 1010)
   let assert Ok(_) = auth.issue(service, Account(3), email, auth.MagicLink)
   let assert Ok(_) = auth.issue(service, Account(4), email, auth.MagicLink)
@@ -502,7 +505,7 @@ pub fn full_store_evicts_expired_unconsumed_challenges_test() {
   stop(runtime)
 }
 
-pub fn full_store_keeps_consumption_receipts_inside_retention_test() {
+pub fn full_store_keeps_a_used_challenge_until_it_expires_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
   let backing = runtime.store
@@ -513,13 +516,13 @@ pub fn full_store_keeps_consumption_receipts_inside_retention_test() {
   let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
   let recovery = auth.attempt(service, issued.id, email, issued.answer)
   let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  clock_set(clock, 1029)
+  clock_set(clock, 1009)
   auth.issue(service, Account(2), email, auth.MagicLink)
   |> should.equal(Error(auth.StoreFull))
   let assert Ok(verified) = auth.verify(service, recovery)
   challenge.subject(verified) |> should.equal(Account(1))
-  // Retention has ended, so the receipt no longer holds its slot.
-  clock_set(clock, 1030)
+  // It gives no evidence once expired, so it no longer holds its slot.
+  clock_set(clock, 1010)
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   stop(runtime)
 }
@@ -586,7 +589,7 @@ fn wait_until(tries: Int, holds: fn() -> Bool) -> Bool {
   }
 }
 
-pub fn an_attempt_repeated_after_retention_is_refused_and_revives_nothing_test() {
+pub fn an_attempt_repeated_after_expiry_is_refused_and_revives_nothing_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
   let assert Ok(rules) = challenge.new("app", "login", key)
@@ -595,9 +598,7 @@ pub fn an_attempt_repeated_after_retention_is_refused_and_revives_nothing_test()
   let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
   let attempt = auth.attempt(service, issued.id, email, issued.answer)
   let assert Ok(_) = auth.verify(service, attempt)
-  clock_set(clock, 1029)
-  let assert Ok(_) = auth.verify(service, attempt)
-  clock_set(clock, 1030)
+  clock_set(clock, 1010)
   auth.verify(service, attempt)
   |> should.equal(Error(auth.Refused(store.Expired)))
   // The full store drops the row to admit another challenge.
@@ -803,6 +804,7 @@ fn verify_command(command: String, verifier: String) -> store.Verify {
 /// row answers a wrong verifier as a wrong answer and records nothing.
 pub fn settled_challenge_hides_its_state_from_a_wrong_answer_test() {
   let rows = [
+    #(settled_row(store.Spent("first", 1001), 1010), 1009),
     #(settled_row(store.Spent("first", 1001), 1010), 1500),
     #(settled_row(store.Spent("first", 1001), 1010), 2000),
     #(settled_row(store.TimedOut, 1010), 1500),
@@ -822,11 +824,11 @@ pub fn settled_challenge_hides_its_state_from_a_wrong_answer_test() {
 pub fn settled_challenge_discloses_its_state_to_the_right_answer_test() {
   let spent = settled_row(store.Spent("first", 1001), 1010)
   let right = fn(command) { verify_command(command, "right-verifier") }
-  store.verify_row(spent, right("first"), 1500)
+  store.verify_row(spent, right("first"), 1009)
   |> should.equal(#(spent, Ok(store.Receipt(spent, 1001))))
-  store.verify_row(spent, right("second"), 1500)
+  store.verify_row(spent, right("second"), 1009)
   |> should.equal(#(spent, Error(store.Consumed)))
-  store.verify_row(spent, right("first"), 2000)
+  store.verify_row(spent, right("first"), 1010)
   |> should.equal(#(
     store.Row(..spent, status: store.TimedOut),
     Error(store.Expired),

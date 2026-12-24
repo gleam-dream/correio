@@ -224,7 +224,7 @@ pub fn issue_command(
 /// changes nothing. A wrong answer on an active challenge spends one attempt;
 /// a right one consumes it, and either is refused as `Exhausted` once no
 /// attempt is left. A retry of the consuming command returns the
-/// original receipt while retention lasts.
+/// original receipt until the challenge expires.
 ///
 /// Store the returned challenge atomically with acting on the result.
 pub fn verify(

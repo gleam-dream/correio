@@ -88,10 +88,11 @@ case passwordless.verify(auth, attempt) {
 }
 ```
 
-- **Make one attempt for each submitted form.** Asking the same attempt again returns the answer recorded for it, so a successful attempt returns its evidence each time until retention ends. Start one session for each `challenge.verification_id`, and record that identity until retention ends, one day after expiry by default. A record that goes with the session, for example at sign-out, lets the same attempt start another.
+- **Make one attempt for each submitted form.** Asking the same attempt again returns the answer recorded for it, so a successful attempt returns its evidence each time until the challenge expires. Start one session for each `challenge.verification_id`, and record that identity until the challenge expires. A record that goes with the session, for example at sign-out, lets the same attempt start another.
 - **Ask the kept attempt before you judge a new answer.** If it answers `WrongAnswer`, judge the new one. The `submit` function in the [memory example](../apps/passwordless_demo/src/usage/passwordless_memory.gleam) does this.
 - **Keep an attempt only for the browser that submitted it**, such as behind that browser's random cookie. An attempt that consumed the challenge returns the evidence whatever the next form holds. An application that keeps it by challenge identifier or address signs in anyone who posts any code after an outage.
 - "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
+- **Evidence ends when the challenge expires**, ten minutes after issue by default. In 0.4 it could be asked for until retention ended. After expiry the right answer to a used challenge is refused as `Expired`, as for an unused one.
 - After an unanswered `issue` or `revoke`, call it again.
 - An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
 

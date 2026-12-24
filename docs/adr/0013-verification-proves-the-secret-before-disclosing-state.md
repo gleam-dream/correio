@@ -5,6 +5,10 @@
 Status: accepted
 Date: 2026-11-29
 
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes the rule below
+that a consumed challenge returns its receipt until retention ends, and what the
+right answer to it hears after expiry.
+
 ## Decision
 
 `store.verify_row` compares the presented keyed verifier with the stored one

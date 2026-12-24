@@ -10,10 +10,9 @@
 //// - Save the row that `verify_row` or `revoke_row` returns before answering.
 //// - Report a failed read or save as a `Fault`, never as a refusal such as
 ////   `Missing`, and never as a success.
-//// - Keep a consumed row until `retain_until`, and any other row at least
-////   until `expires_at`. While a row is kept, keep its `status` and
-////   `failed_commands` whole: they hold the identities by which a repeated
-////   command gets its first answer.
+//// - Keep every row at least until `expires_at`. While a row is kept, keep its
+////   `status` and `failed_commands` whole: they hold the identities by which a
+////   repeated command gets its first answer.
 //// - Answer with the receipt `verify_row` returned for the challenge that the
 ////   command names.
 //// - Never replace a stored identifier: an `issue` whose identifier is stored
@@ -145,11 +144,13 @@ pub fn issued(command: Issue(a)) -> Row(a) {
 /// How a settled challenge ended is disclosed only with proof of its secret.
 /// The verifier is compared in constant time before any state is examined. A
 /// row that can no longer be spent (consumed, withdrawn, timed out, or past its
-/// expiry or retention) answers a wrong verifier as `WrongAnswer` and records
-/// nothing. Only the right verifier learns the real refusal, or receives the
-/// original receipt when it retries the command that spent the row. Without
-/// that proof a caller can still learn that the binding does not match, or that
-/// a live challenge has no attempt left.
+/// expiry) answers a wrong verifier as `WrongAnswer` and records nothing. Only
+/// the right verifier learns the real refusal, or receives the original receipt
+/// when it retries the command that spent the row before the row expires.
+/// Without that proof a caller can still learn that the binding does not match,
+/// or that a live challenge has no attempt left.
+///
+/// Once a row has expired, a consumed one answers and changes as an unused one.
 pub fn verify_row(
   row: Row(a),
   command: Verify,
@@ -203,12 +204,14 @@ fn settled(
   command: Verify,
   now: Int,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case now >= row.retain_until, row.status {
-    True, _ | False, Active -> #(Row(..row, status: TimedOut), Error(Expired))
-    False, Spent(id, at) if id == command.command -> #(row, Ok(Receipt(row, at)))
-    False, Spent(_, _) -> #(row, Error(Consumed))
-    False, TimedOut -> #(row, Error(Expired))
-    False, Withdrawn -> #(row, Error(Revoked))
+  case row.status {
+    Spent(id, at) if now < row.expires_at && id == command.command -> #(
+      row,
+      Ok(Receipt(row, at)),
+    )
+    Spent(_, _) if now < row.expires_at -> #(row, Error(Consumed))
+    Withdrawn if now < row.retain_until -> #(row, Error(Revoked))
+    _ -> #(Row(..row, status: TimedOut), Error(Expired))
   }
 }
 

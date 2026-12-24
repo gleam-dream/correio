@@ -10,7 +10,9 @@ in [ADR 0012](0012-memory-store-runs-under-the-application-supervisor.md), the
 recovery handles in
 [ADR 0008](0008-adapters-never-retry-and-keep-outcomes-distinct.md) and
 [ADR 0015](0015-challenge-rules-are-pure-functions-the-service-applies.md), and
-in ADR 0015 also that an issue reads the stored row back.
+in ADR 0015 also that an issue reads the stored row back. In
+[ADR 0013](0013-verification-proves-the-secret-before-disclosing-state.md) it
+supersedes how long a consumed challenge returns its receipt.
 
 ## Decision
 
@@ -28,6 +30,9 @@ in ADR 0015 also that an issue reads the stored row back.
 - `issue` and `revoke` have no handle. After no answer the caller calls them
   again.
 - A store never replaces a stored identifier. It answers a fault.
+- A used challenge returns its evidence again only until it expires. From then
+  on it answers and changes as an unused one: the right answer is refused as
+  `Expired`, and a full memory store may discard it.
 
 ## Rationale
 
@@ -46,6 +51,11 @@ in ADR 0015 also that an issue reads the stored row back.
   replay from inserting a used challenge again. Without the handle neither is
   needed. The rule about stored identifiers followed from the replay and is now
   stated.
+- Evidence that lasted until retention ended, one day later by default, kept a
+  used challenge different from an unused one after both had expired. Recovery
+  after a lost reply takes seconds or minutes, and the challenge still lasts
+  then. Retention now decides only how long the right answer hears `Expired` or
+  `Revoked`, and not `Missing`.
 - An issue handle held the login code in plain text, so an error in a log
   showed a code that recovery could still make valid.
 
@@ -62,8 +72,12 @@ in ADR 0015 also that an issue reads the stored row back.
 - A lost issue reply can leave a stored challenge until it expires, or in
   PostgreSQL until cleanup. The application's rate limit bounds how many.
 - A successful attempt returns its evidence each time it is asked, until
-  retention ends. The application starts one session for each
+  the challenge expires. The application starts one session for each
   `challenge.verification_id`, and records that identity until then.
+- After expiry nobody learns that a challenge was used, also not with the right
+  answer. The first right answer after expiry replaces the stored consumption
+  with the status of an expired challenge.
+- A person whose reply was lost just before expiry requests a new code.
 - The PostgreSQL table does not change.
 
 ## Verification
