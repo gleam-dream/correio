@@ -35,6 +35,8 @@ type Flaw {
   SavesOnlyUntilUsed
   RevokesWithoutTheLock
   MisdatesReceipts
+  RedatesRepeats
+  HidesTheUse
   OverwritesWithdrawn
   KeepsTheLastWrongCommand
   HidesThatItExpired
@@ -66,6 +68,8 @@ pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
     #(RestoresTheStatus, contract.SerializesCommands),
     #(RevokesWithoutTheLock, contract.SerializesCommands),
     #(MisdatesReceipts, contract.ReturnsTheRightReceipt),
+    #(RedatesRepeats, contract.KeepsCommandIdentities),
+    #(HidesTheUse, contract.ReturnsTheRightReceipt),
     #(OverwritesWithdrawn, contract.NeverReplacesAnIdentifier),
     #(HidesThatItExpired, contract.RefusesAfterExpiry),
     #(RevokesInSeconds, contract.RefusesAfterExpiry),
@@ -125,6 +129,19 @@ fn custom(flaw: Flaw) -> store.Store(String) {
         next,
         result.map(reply, fn(receipt) {
           store.Receipt(..receipt, authenticated_at: 0)
+        }),
+      )
+      RedatesRepeats -> #(
+        next,
+        result.map(reply, fn(receipt) {
+          store.Receipt(..receipt, authenticated_at: time)
+        }),
+      )
+      HidesTheUse -> #(
+        next,
+        result.map(reply, fn(receipt) {
+          let row = store.Row(..receipt.row, status: store.Active)
+          store.Receipt(..receipt, row:)
         }),
       )
       ReturnsAnotherReceipt -> #(

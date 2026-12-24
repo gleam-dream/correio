@@ -319,6 +319,9 @@ fn keeps_command_identities(
   // Three guesses are allowed, so a repeat that cost one would exhaust them.
   use wrong_again <- result.try(store.verify(wrong))
   use first <- result.try(store.verify(right))
+  // At a later time, so a repeat that is dated again differs.
+  use now <- result.try(store.now())
+  use _ <- result.try(wait_until(store, now + 1, 10))
   use again <- result.try(store.verify(right))
   use wrong_late <- result.map(store.verify(wrong))
   let refused = Error(store.WrongAnswer)
@@ -337,14 +340,17 @@ fn returns_the_right_receipt(
   use one <- result.try(issued(store, rules, subject))
   use other <- result.try(issued(store, rules, subject))
   use before <- result.try(store.now())
-  use first <- result.try(store.verify(asking(rules, one, answer)))
-  use second <- result.try(store.verify(asking(rules, other, answer)))
+  let ask_one = asking(rules, one, answer)
+  let ask_other = asking(rules, other, answer)
+  use first <- result.try(store.verify(ask_one))
+  use second <- result.try(store.verify(ask_other))
   use after <- result.map(store.now())
-  let names = fn(reply, issue) {
+  let names = fn(reply, issue, command: store.Verify) {
     case reply {
       Ok(store.Receipt(row:, authenticated_at:)) ->
         before <= authenticated_at
         && authenticated_at <= after
+        && row.status == store.Spent(command.command, authenticated_at)
         && store.Row(
           ..row,
           attempts: row.attempts + list.length(row.failed_commands),
@@ -355,7 +361,7 @@ fn returns_the_right_receipt(
       Error(_) -> False
     }
   }
-  names(first, one) && names(second, other)
+  names(first, one, ask_one) && names(second, other, ask_other)
 }
 
 fn rules(ttl_ms: Int) -> challenge.Config {
