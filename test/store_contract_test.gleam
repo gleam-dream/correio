@@ -11,7 +11,7 @@ import gleam/result
 pub fn the_memory_store_keeps_every_rule_test() {
   let name = process.new_name("contract")
   assert contract.answers_without_storage(memory.store(name), "7") == []
-  let assert Ok(config) = memory.new(name, 13)
+  let assert Ok(config) = memory.new(name, 16)
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(config))
@@ -33,16 +33,28 @@ type Flaw {
   JudgesWithoutTime
   RevokesInSeconds
   SavesOnlyUntilUsed
+  RevokesWithoutTheLock
+  MisdatesReceipts
+  OverwritesWithdrawn
+  KeepsTheLastWrongCommand
+  HidesThatItExpired
+  DropsAtExpiry
 }
 
 pub fn the_check_finds_each_broken_rule_test() {
   assert contract.broken_rules(custom(Sound), "7") == []
+  assert contract.broken_rules(custom(DropsAtExpiry), "7") == []
   use #(flaw, rule) <- list.each([
     #(AnswersBeforeSaving, contract.SavesBeforeItAnswers),
     #(ReadsAndSavesApart, contract.SerializesCommands),
     #(Overwrites, contract.NeverReplacesAnIdentifier),
     #(ForgetsCommands, contract.KeepsCommandIdentities),
     #(ReturnsAnotherReceipt, contract.ReturnsTheRightReceipt),
+    #(LosesGuesses, contract.LimitsGuessesAtOnce),
+    #(SavesOnlyUntilUsed, contract.LimitsGuessesAtOnce),
+    #(JudgesInSeconds, contract.RefusesAfterExpiry),
+    #(JudgesWithoutTime, contract.RefusesAfterExpiry),
+    #(KeepsTheLastWrongCommand, contract.KeepsCommandIdentities),
   ])
   assert list.contains(contract.broken_rules(custom(flaw), "7"), rule)
 }
@@ -52,10 +64,10 @@ pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
   use #(flaw, rule) <- list.each([
     #(OverwritesUnlessUsed, contract.NeverReplacesAnIdentifier),
     #(RestoresTheStatus, contract.SerializesCommands),
-    #(LosesGuesses, contract.LimitsGuessesAtOnce),
-    #(SavesOnlyUntilUsed, contract.LimitsGuessesAtOnce),
-    #(JudgesInSeconds, contract.RefusesAfterExpiry),
-    #(JudgesWithoutTime, contract.RefusesAfterExpiry),
+    #(RevokesWithoutTheLock, contract.SerializesCommands),
+    #(MisdatesReceipts, contract.ReturnsTheRightReceipt),
+    #(OverwritesWithdrawn, contract.NeverReplacesAnIdentifier),
+    #(HidesThatItExpired, contract.RefusesAfterExpiry),
     #(RevokesInSeconds, contract.RefusesAfterExpiry),
   ])
   assert contract.broken_rules(custom(flaw), "7") == [rule]
@@ -94,7 +106,7 @@ fn custom(flaw: Flaw) -> store.Store(String) {
       }
     })
   }
-  let judge = fn(command: store.Verify, row) {
+  let judge = fn(command: store.Verify, row: store.Row(String)) {
     let time = case flaw {
       JudgesInSeconds -> now() / 1000
       JudgesWithoutTime -> 0
@@ -103,6 +115,18 @@ fn custom(flaw: Flaw) -> store.Store(String) {
     let #(next, reply) = store.verify_row(row, command, time)
     case flaw {
       ForgetsCommands -> #(forget(next), reply)
+      KeepsTheLastWrongCommand -> #(
+        store.Row(..next, failed_commands: list.take(next.failed_commands, 1)),
+        reply,
+      )
+      DropsAtExpiry if time >= row.expires_at -> #(row, Error(store.Missing))
+      HidesThatItExpired if next.status == store.TimedOut -> #(row, reply)
+      MisdatesReceipts -> #(
+        next,
+        result.map(reply, fn(receipt) {
+          store.Receipt(..receipt, authenticated_at: 0)
+        }),
+      )
       ReturnsAnotherReceipt -> #(
         next,
         result.map(reply, fn(receipt) {
@@ -119,6 +143,7 @@ fn custom(flaw: Flaw) -> store.Store(String) {
         let kept = case dict.get(rows, command.id), flaw {
           Error(_), _ | Ok(_), Overwrites -> False
           Ok(store.Row(status: store.Spent(_, _), ..)), _ -> True
+          Ok(row), OverwritesWithdrawn -> row.status != store.Withdrawn
           Ok(_), _ -> flaw != OverwritesUnlessUsed
         }
         case kept {
@@ -183,6 +208,15 @@ fn custom(flaw: Flaw) -> store.Store(String) {
           run(fn(rows) { #(dict.insert(rows, command.id, next), Nil) })
           Ok(reply)
         }
+        // Answers after a withdrawal at the same time has read the row.
+        RevokesWithoutTheLock -> {
+          process.sleep(5)
+          run(fn(rows) {
+            let assert Ok(row) = dict.get(rows, command.id)
+            let #(next, reply) = judge(command, row)
+            #(dict.insert(rows, command.id, next), Ok(reply))
+          })
+        }
         _ ->
           run(fn(rows) {
             let assert Ok(row) = dict.get(rows, command.id)
@@ -200,15 +234,30 @@ fn custom(flaw: Flaw) -> store.Store(String) {
       }
     },
     revoke: fn(command) {
-      run(fn(rows) {
+      let judge = fn(rows: Rows) {
         let assert Ok(row) = dict.get(rows, command.id)
         let time = case flaw {
           RevokesInSeconds -> now() / 1000
           _ -> now()
         }
-        let #(next, reply) = store.revoke_row(row, command, time)
-        #(dict.insert(rows, command.id, next), Ok(reply))
-      })
+        case flaw == DropsAtExpiry && time >= row.expires_at {
+          True -> #(row, Error(store.NoSuchChallenge))
+          False -> store.revoke_row(row, command, time)
+        }
+      }
+      let save = fn(rows, next) { dict.insert(rows, command.id, next) }
+      case flaw {
+        RevokesWithoutTheLock -> {
+          let #(next, reply) = run(fn(rows) { #(rows, judge(rows)) })
+          process.sleep(20)
+          run(fn(rows) { #(save(rows, next), Ok(reply)) })
+        }
+        _ ->
+          run(fn(rows) {
+            let #(next, reply) = judge(rows)
+            #(save(rows, next), Ok(reply))
+          })
+      }
     },
     cleanup: fn() { Ok(0) },
   )
