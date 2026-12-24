@@ -18,6 +18,10 @@ type Account {
 
 const key = <<"0123456789abcdef0123456789abcdef":utf8>>
 
+const browser = "browser-one-0123456789"
+
+const other_browser = "browser-two-0123456789"
+
 const email = "person@example.com"
 
 pub fn main() {
@@ -32,7 +36,27 @@ fn connect() -> Pool {
   connect_to(database_url())
 }
 
+/// A pool connects after it starts, and waits a second or more after a failed
+/// try. A test that needs a database gets a pool whose connection is open, so
+/// its time limits measure the store and not the connection.
 fn connect_to(url: String) -> Pool {
+  let pool = start_pool(url)
+  wait_for_connection(pool.data, 100) |> should.be_true
+  pool
+}
+
+fn wait_for_connection(db: pog.Connection, remaining: Int) -> Bool {
+  case pog.query("select 1") |> pog.execute(db), remaining {
+    Ok(_), _ -> True
+    Error(_), 0 -> False
+    Error(_), _ -> {
+      process.sleep(100)
+      wait_for_connection(db, remaining - 1)
+    }
+  }
+}
+
+fn start_pool(url: String) -> Pool {
   let name = process.new_name("correio_pg_test")
   let assert Ok(config) = pog.url_config(name, url)
   let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
@@ -105,15 +129,28 @@ pub fn database_sequential_native_codec_binding_and_reuse_test() {
     auth.issue(service, Account(7), email, auth.EmailCode(6))
   auth.verify(
     service,
-    challenge.id(issued.challenge),
+    issued.id,
     "changed@example.com",
     issued.answer,
+    challenge.random_token(),
   )
   |> should.equal(Error(auth.Refused(store.BindingMismatch)))
   let assert Ok(evidence) =
-    auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
+    auth.verify(
+      service,
+      issued.id,
+      email,
+      issued.answer,
+      challenge.random_token(),
+    )
   challenge.subject(evidence) |> should.equal(Account(7))
-  auth.verify(service, challenge.id(issued.challenge), email, issued.answer)
+  auth.verify(
+    service,
+    issued.id,
+    email,
+    issued.answer,
+    challenge.random_token(),
+  )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop_pool(db.pid)
 }
@@ -138,9 +175,10 @@ pub fn database_twenty_four_real_connections_have_one_winner_test() {
     parallel(pools, fn(pool) {
       auth.verify(
         service(pool),
-        challenge.id(issued.challenge),
+        issued.id,
         email,
         issued.answer,
+        challenge.random_token(),
       )
     })
   replies
@@ -170,9 +208,10 @@ pub fn database_wrong_attempt_race_test() {
     parallel(pools, fn(pool) {
       auth.verify(
         service(pool),
-        challenge.id(issued.challenge),
+        issued.id,
         email,
         "incorrect",
+        challenge.random_token(),
       )
     })
   replies
@@ -183,7 +222,7 @@ pub fn database_wrong_attempt_race_test() {
   |> list.filter(fn(reply) { reply == Error(auth.Refused(store.Exhausted)) })
   |> list.length
   |> should.equal(7)
-  auth.verify(svc, challenge.id(issued.challenge), email, issued.answer)
+  auth.verify(svc, issued.id, email, issued.answer, challenge.random_token())
   |> should.equal(Error(auth.Refused(store.Exhausted)))
   list.each(pools, fn(pool) { stop_pool(pool.pid) })
   stop_pool(admin.pid)
@@ -196,7 +235,7 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
   postgres.migrate(admin.data) |> should.equal(Ok(Nil))
   let svc = service_with_policy(admin, 1000, 5, 20_000)
   let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
-  let lock = lock_row(locker, challenge.id(issued.challenge))
+  let lock = lock_row(locker, issued.id)
   let reply = process.new_subject()
   let _ =
     process.spawn(fn() {
@@ -204,19 +243,15 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
         reply,
         auth.verify(
           service(verifier),
-          challenge.id(issued.challenge),
+          issued.id,
           email,
           issued.answer,
+          challenge.random_token(),
         ),
       )
     })
   wait_for_lock(admin.data, 100) |> should.be_true
-  let assert Ok(_) =
-    pog.query(
-      "select pg_sleep(greatest(0, ($1 - floor(extract(epoch from clock_timestamp()) * 1000)::bigint)::double precision / 1000) + 0.02)::text",
-    )
-    |> pog.parameter(pog.int(challenge.expires_at(issued.challenge)))
-    |> pog.execute(admin.data)
+  wait_for_time(admin.data, issued.expires_at)
   process.send(lock.release, Nil)
   let assert Ok(outcome) = process.receive(reply, 5000)
   outcome |> should.equal(Error(auth.Refused(store.Expired)))
@@ -224,6 +259,148 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
   stop_pool(verifier.pid)
   stop_pool(locker.pid)
   stop_pool(admin.pid)
+}
+
+/// The adapter saves the guesses at a used challenge and reads such a row back,
+/// also with none left. In sequence and at once, never more are judged than the
+/// limit, and the right answer gets no evidence afterwards.
+pub fn database_guesses_at_a_used_challenge_are_limited_test() {
+  let admin = connect()
+  postgres.migrate(admin.data) |> should.equal(Ok(Nil))
+  let svc = service(admin)
+  let svc_store = postgres.new(admin.name, codec())
+  let pools = list.repeat(Nil, 12) |> list.map(fn(_) { connect() })
+  let guess = fn(id) {
+    fn(pool) {
+      let guess = challenge.random_token()
+      auth.verify(service(pool), id, email, guess, browser)
+    }
+  }
+  list.each([list.map, parallel], fn(ask) {
+    let assert Ok(issued) =
+      auth.issue(svc, Account(7), email, auth.EmailCode(6))
+    lose(svc_store, issued.id, issued.answer)
+    let replies = ask(pools, guess(issued.id))
+    list.count(replies, fn(reply) {
+      reply == Error(auth.Refused(store.WrongAnswer))
+    })
+    |> should.equal(5)
+    list.count(replies, fn(reply) {
+      reply == Error(auth.Refused(store.Exhausted))
+    })
+    |> should.equal(7)
+    auth.verify(svc, issued.id, email, issued.answer, browser)
+    |> should.equal(Error(auth.Refused(store.Exhausted)))
+  })
+  list.each(pools, fn(pool) { stop_pool(pool.pid) })
+  stop_pool(admin.pid)
+}
+
+/// Waits until the database clock reaches `time`.
+fn wait_for_time(db: pog.Connection, time: Int) -> Nil {
+  let assert Ok(_) =
+    pog.query(
+      "select pg_sleep(greatest(0, ($1 - floor(extract(epoch from clock_timestamp()) * 1000)::bigint)::double precision / 1000) + 0.02)::text",
+    )
+    |> pog.parameter(pog.int(time))
+    |> pog.execute(db)
+  Nil
+}
+
+/// Runs a verification from `browser` whose reply is lost.
+fn lose(backing: store.Store(Account), id: String, answer: String) -> Nil {
+  let losing =
+    store.Store(..backing, verify: fn(command) {
+      let _ = backing.verify(command)
+      Error(store.Unavailable)
+    })
+  auth.verify(auth.new(losing, config()), id, email, answer, browser)
+  |> should.equal(Error(auth.VerifyUnanswered(store.Unavailable)))
+}
+
+/// Several replies are lost, and the store is away for a second click. The
+/// typed answers from the same browser use one guess each, however often they
+/// are sent, and only that browser gets the evidence.
+pub fn database_lost_answer_is_recognised_by_the_browser_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let backing = postgres.new(db.name, codec())
+  let svc = service(db)
+  let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.EmailCode(6))
+  list.each(["typo", issued.answer, "typo", "other typo"], lose(
+    backing,
+    issued.id,
+    _,
+  ))
+  let away =
+    store.Store(..backing, verify: fn(_) { Error(store.Unavailable) })
+    |> auth.new(config())
+  auth.verify(away, issued.id, email, issued.answer, browser)
+  |> should.equal(Error(auth.VerifyUnanswered(store.Unavailable)))
+  let ask = fn(answer, browser) {
+    auth.verify(svc, issued.id, email, answer, browser)
+  }
+  // Three of the five guesses are used, and the repeated ones use no more.
+  list.each(["typo", "typo", "other typo", "anything"], fn(typed) {
+    ask(typed, browser) |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  })
+  ask(issued.answer, other_browser)
+  |> should.equal(Error(auth.Refused(store.Consumed)))
+  let assert Ok(evidence) = ask(issued.answer, browser)
+  challenge.subject(evidence) |> should.equal(Account(7))
+  ask("typo", other_browser)
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  ask("typo", challenge.random_token())
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  ask(issued.answer, browser)
+  |> should.equal(Error(auth.Refused(store.Exhausted)))
+  stop_pool(db.pid)
+}
+
+/// A weak value is refused before the store is asked, so it uses none of the
+/// guesses. The saved row holds neither the value nor an answer.
+pub fn database_row_holds_neither_the_browser_value_nor_the_answer_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let svc = service_with_policy(db, 60_000, 2, 60_000)
+  let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
+  let ask = fn(answer, browser) {
+    auth.verify(svc, issued.id, email, answer, browser)
+  }
+  list.each(["", "short", string.repeat("a", 21)], fn(weak) {
+    ask("typed-wrong", weak)
+    |> should.equal(Error(auth.Refused(store.Malformed)))
+  })
+  ask("typed-wrong", browser)
+  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  let assert Ok(_) = ask(issued.answer, browser)
+  let assert Ok(saved) =
+    pog.query("select row::text from ecarta_challenges row where id = $1")
+    |> pog.parameter(pog.text(issued.id))
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(db.data)
+  let assert [row] = saved.rows
+  list.map([issued.id, browser, issued.answer, "typed-wrong"], fn(text) {
+    string.contains(row, text)
+  })
+  |> should.equal([True, False, False, False])
+  stop_pool(db.pid)
+}
+
+pub fn a_used_challenge_returns_its_evidence_until_it_expires_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let svc = service_with_policy(db, 1000, 5, 20_000)
+  let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
+  let backing = postgres.new(db.name, codec())
+  lose(backing, issued.id, issued.answer)
+  let ask = fn() { auth.verify(svc, issued.id, email, issued.answer, browser) }
+  wait_for_time(db.data, issued.expires_at - 200)
+  let assert Ok(_) = ask()
+  wait_for_time(db.data, issued.expires_at)
+  ask()
+  |> should.equal(Error(auth.Refused(store.Expired)))
+  stop_pool(db.pid)
 }
 
 /// The configured timeout bounds a wait for a row lock inside a
@@ -236,7 +413,7 @@ pub fn database_row_lock_wait_is_bounded_by_the_timeout_test() {
   postgres.migrate(admin.data) |> should.equal(Ok(Nil))
   let assert Ok(issued) =
     auth.issue(service(admin), Account(7), email, auth.MagicLink)
-  let lock = lock_row(locker, challenge.id(issued.challenge))
+  let lock = lock_row(locker, issued.id)
   let assert Ok(bounded) = postgres.with_timeout(verifier.name, codec(), 200)
   let bounded = auth.new(bounded, config())
   let reply = process.new_subject()
@@ -246,24 +423,27 @@ pub fn database_row_lock_wait_is_bounded_by_the_timeout_test() {
         reply,
         auth.verify(
           bounded,
-          challenge.id(issued.challenge),
+          issued.id,
           email,
           issued.answer,
+          challenge.random_token(),
         ),
       )
     })
   // The lock is held for up to ten seconds; the reply must come well before.
   let outcome = process.receive(reply, 2000)
   process.send(lock.release, Nil)
-  outcome |> should.equal(Ok(Error(auth.VerifyFailed(store.Unavailable))))
+  let assert Ok(result) = outcome
+  result |> unanswered_verify(store.Unavailable)
   process.receive(lock.completed, 5000) |> should.equal(Ok(Nil))
   // The challenge was not consumed by the cancelled verification.
   let assert Ok(_) =
     auth.verify(
       service(admin),
-      challenge.id(issued.challenge),
+      issued.id,
       email,
       issued.answer,
+      challenge.random_token(),
     )
   stop_pool(verifier.pid)
   stop_pool(locker.pid)
@@ -312,10 +492,9 @@ fn store_rows(db: Pool, past past: Int, retained retained: Int) -> Nil {
 pub fn cleanup_removes_one_bounded_batch_until_none_is_left_test() {
   let db = connect()
   store_rows(db, past: 1001, retained: 1)
-  let backing = postgres.new(db.name, codec())
-  backing.cleanup() |> should.equal(Ok(1000))
-  backing.cleanup() |> should.equal(Ok(1))
-  backing.cleanup() |> should.equal(Ok(0))
+  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1000))
+  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1))
+  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(0))
   stop_pool(db.pid)
 }
 
@@ -353,8 +532,7 @@ pub fn concurrent_cleanups_never_wait_or_count_a_row_twice_test() {
   store_rows(db, past: 1501, retained: 0)
   // A row that another transaction holds is left for a later call.
   let lock = lock_row(other, string.repeat("0", 42) <> "1")
-  let assert Ok(backing) = postgres.with_timeout(db.name, codec(), 2000)
-  backing.cleanup() |> should.equal(Ok(1000))
+  postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1000))
   process.send(lock.release, Nil)
   process.receive(lock.completed, 5000) |> should.equal(Ok(Nil))
   parallel([db, other], fn(pool) {
@@ -375,13 +553,13 @@ pub fn database_codec_mismatch_and_cleanup_test() {
   let incompatible =
     postgres.new(db.name, postgres.Codec(fn(v) { v }, fn(_) { Error(Nil) }))
   let other = auth.new(incompatible, config())
-  auth.verify(other, challenge.id(issued.challenge), email, issued.answer)
-  |> should.equal(Error(auth.VerifyFailed(store.IncompatibleData)))
+  auth.verify(other, issued.id, email, issued.answer, challenge.random_token())
+  |> unanswered_verify(store.IncompatibleData)
   let assert Ok(_) =
     pog.query(
       "update ecarta_challenges set expires_at_ms=1, retain_until_ms=2 where id=$1",
     )
-    |> pog.parameter(pog.text(challenge.id(issued.challenge)))
+    |> pog.parameter(pog.text(issued.id))
     |> pog.execute(db.data)
   postgres.new(db.name, codec()).cleanup() |> should.equal(Ok(1))
   stop_pool(db.pid)
@@ -402,22 +580,27 @@ pub fn committed_verification_recovers_after_wire_acknowledgement_loss_test() {
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let svc = service(db)
   let assert Ok(issued) = auth.issue(svc, Account(7), email, auth.MagicLink)
+  // One earlier transaction prepares the commit statement. Without it the peer
+  // would withhold the reply to its preparation, and nothing would commit.
+  let assert Error(auth.RevokeRefused(store.NoSuchChallenge)) =
+    auth.revoke(svc, absent)
   proxy_arm(proxy)
-  let assert Error(auth.VerifyUnknown(recovery)) =
-    auth.verify(svc, challenge.id(issued.challenge), email, issued.answer)
+  let ask = fn() { auth.verify(svc, issued.id, email, issued.answer, browser) }
+  let assert Error(auth.VerifyUnanswered(_)) = ask()
   proxy_confirmed(proxy) |> should.be_true
   // The peer stays alive and permits the pool's replacement connection.
-  let evidence = recover_after_reconnect(recovery, 100)
+  let evidence = recover_after_reconnect(ask, 5)
   challenge.subject(evidence) |> should.equal(Account(7))
-  let again = recover_after_reconnect(recovery, 100)
+  let again = recover_after_reconnect(ask, 5)
   challenge.authenticated_at(again)
   |> should.equal(challenge.authenticated_at(evidence))
   let independent = connect()
   auth.verify(
     service(independent),
-    challenge.id(issued.challenge),
+    issued.id,
     email,
     issued.answer,
+    challenge.random_token(),
   )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop_pool(independent.pid)
@@ -425,17 +608,51 @@ pub fn committed_verification_recovers_after_wire_acknowledgement_loss_test() {
   proxy_stop(proxy)
 }
 
+pub fn committed_issue_recovers_after_wire_acknowledgement_loss_test() {
+  let proxy = proxy_start()
+  let db = connect_to(proxy_url(proxy))
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let svc = service(db)
+  // The first issue prepares the insert.
+  let assert Ok(_) = auth.issue(svc, Account(7), email, auth.MagicLink)
+  proxy_arm(proxy)
+  let assert Error(auth.IssueUnanswered(_)) =
+    auth.issue(svc, Account(7), email, auth.MagicLink)
+  proxy_confirmed(proxy) |> should.be_true
+  let issued =
+    recover_after_reconnect(
+      fn() { auth.issue(svc, Account(7), email, auth.MagicLink) },
+      5,
+    )
+  let independent = connect()
+  let assert Ok(evidence) =
+    auth.verify(
+      service(independent),
+      issued.id,
+      email,
+      issued.answer,
+      challenge.random_token(),
+    )
+  challenge.subject(evidence) |> should.equal(Account(7))
+  stop_pool(independent.pid)
+  stop_pool(db.pid)
+  proxy_stop(proxy)
+}
+
+/// Repeats a call until the pool has replaced its lost connection. The driver
+/// drops the dead one only after two idle checks, one second apart, without a
+/// call between them, so each wait is longer than two seconds.
 fn recover_after_reconnect(
-  recovery: auth.VerifyRecovery(Account),
+  recover: fn() -> Result(value, error),
   attempts: Int,
-) -> challenge.Verified(Account) {
-  case auth.recover_verify(recovery), attempts {
-    Ok(evidence), _ -> evidence
+) -> value {
+  case recover(), attempts {
+    Ok(value), _ -> value
     Error(_), n if n > 0 -> {
-      process.sleep(20)
-      recover_after_reconnect(recovery, n - 1)
+      process.sleep(2500)
+      recover_after_reconnect(recover, n - 1)
     }
-    Error(error), _ -> panic as auth.describe_verify_error(error)
+    Error(_), _ -> panic as "the recovery never succeeded"
   }
 }
 
@@ -463,15 +680,18 @@ pub fn challenge_survives_pool_restart_and_stopped_pool_is_typed_test() {
     auth.issue(service(first), Account(9), email, auth.MagicLink)
   let backing = postgres.new(first.name, codec())
   stop_pool(first.pid)
-  backing.cleanup() |> should.be_error
+  backing.now() |> should.equal(Error(store.Unavailable))
+  postgres.new(first.name, codec()).cleanup()
+  |> should.equal(Error(store.Unavailable))
   postgres.migrate(first.data) |> should.be_error
   let restarted = connect()
   let assert Ok(evidence) =
     auth.verify(
       service(restarted),
-      challenge.id(issued.challenge),
+      issued.id,
       email,
       issued.answer,
+      challenge.random_token(),
     )
   challenge.subject(evidence) |> should.equal(Account(9))
   stop_pool(restarted.pid)
@@ -481,7 +701,7 @@ const absent = "0000000000000000000000000000000000000000000"
 
 fn unreachable() -> Pool {
   // Nothing listens on port 1, so the pool never holds a connection.
-  connect_to("postgres://app@127.0.0.1:1/app")
+  start_pool("postgres://app@127.0.0.1:1/app")
 }
 
 fn unmigrated() -> Pool {
@@ -513,25 +733,81 @@ pub fn pool_without_a_connection_is_unavailable_not_unknown_test() {
     2,
     3,
     5,
-    "postgresql",
   ))
   |> should.equal(Error(store.Unavailable))
-  backing.cleanup() |> should.equal(Error(store.Unavailable))
+  postgres.new(db.name, codec()).cleanup()
+  |> should.equal(Error(store.Unavailable))
   auth.revoke(service(db), absent)
-  |> should.equal(Error(auth.RevokeFailed(store.Unavailable)))
+  |> unanswered_revoke(store.Unavailable)
   stop_pool(db.pid)
 }
 
 pub fn missing_schema_is_a_definite_fault_test() {
   let db = unmigrated()
-  let backing = postgres.new(db.name, codec())
-  auth.issue(service(db), Account(1), email, auth.MagicLink)
-  |> should.equal(Error(auth.IssueFailed(store.IncompatibleData)))
+  let assert Error(auth.IssueUnanswered(store.IncompatibleData)) =
+    auth.issue(service(db), Account(1), email, auth.MagicLink)
   auth.revoke(service(db), absent)
-  |> should.equal(Error(auth.RevokeFailed(store.IncompatibleData)))
-  backing.cleanup() |> should.equal(Error(store.IncompatibleData))
+  |> unanswered_revoke(store.IncompatibleData)
+  postgres.new(db.name, codec()).cleanup()
+  |> should.equal(Error(store.IncompatibleData))
   // The rolled-back transaction left the connection usable.
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   let assert Ok(_) = auth.issue(service(db), Account(1), email, auth.MagicLink)
+  stop_pool(db.pid)
+}
+
+fn unanswered_verify(
+  result: Result(a, auth.VerifyError),
+  expected: store.Fault,
+) -> Nil {
+  let assert Error(auth.VerifyUnanswered(fault)) = result
+  fault |> should.equal(expected)
+}
+
+fn unanswered_revoke(
+  result: Result(a, auth.RevokeError),
+  expected: store.Fault,
+) -> Nil {
+  let assert Error(auth.RevokeUnanswered(fault)) = result
+  fault |> should.equal(expected)
+}
+
+/// Replacing a stored identifier would make a used challenge active again.
+pub fn a_stored_identifier_is_never_replaced_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let sent = process.new_subject()
+  let backing = postgres.new(db.name, codec())
+  let observed =
+    store.Store(..backing, issue: fn(command) {
+      process.send(sent, command)
+      backing.issue(command)
+    })
+  let service = auth.new(observed, config())
+  let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
+  let ask = fn() {
+    auth.verify(
+      service,
+      issued.id,
+      email,
+      issued.answer,
+      challenge.random_token(),
+    )
+  }
+  let assert Ok(_) = ask()
+  let assert Ok(command) = process.receive(sent, 0)
+  backing.issue(command) |> should.equal(Error(store.IncompatibleData))
+  ask()
+  |> should.equal(Error(auth.Refused(store.Consumed)))
+  stop_pool(db.pid)
+}
+
+pub fn a_subject_the_codec_changes_is_not_stored_test() {
+  let db = connect()
+  postgres.migrate(db.data) |> should.equal(Ok(Nil))
+  let lossy = postgres.Codec(string.lowercase, Ok)
+  auth.new(postgres.new(db.name, lossy), config())
+  |> auth.issue("Person", email, auth.MagicLink)
+  |> should.equal(Error(auth.IssueUnanswered(store.IncompatibleData)))
   stop_pool(db.pid)
 }

@@ -57,3 +57,67 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
     |> result.map(smtp.sender)
 }
 ```
+
+## 3. Verification takes the browser's value
+
+Affects every caller of `passwordless.verify`, callers that handle unknown or failed outcomes, callers that read `issued.challenge`, and custom stores.
+
+**What changed.** `verify` takes one more argument: the random value that the application keeps in the browser's sign-in cookie. When the store gives no answer, `verify` returns `VerifyUnanswered`, and the person types the answer again in the same browser. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
+
+**Why.** A verification could consume the challenge and lose its reply. If the store was then unavailable during `recover_verify`, the answer was `VerifyFailed`, which read as "nothing was written", and the next `verify` refused the right answer as already used. `IssueUnknown` also held the login code, so printing it showed the code.
+
+**Before.**
+
+```gleam
+case passwordless.verify(auth, challenge.id(issued.challenge), email, answer) {
+  Ok(evidence) -> sign_in(evidence)
+  Error(passwordless.Refused(reason)) -> refuse(reason)
+  Error(passwordless.VerifyFailed(_)) -> ask_for_the_code_again()
+  Error(passwordless.VerifyUnknown(recovery)) -> keep(recovery)
+}
+```
+
+**After.**
+
+```gleam
+case passwordless.verify(auth, id, email, typed, browser) {
+  Ok(evidence) -> sign_in(evidence)
+  Error(passwordless.Refused(reason)) -> refuse(reason)
+  Error(passwordless.VerifyUnanswered(_)) -> ask_for_the_code_again()
+}
+```
+
+- **`browser` is a random value that only this browser has.** Pass the one that your sign-in cookie already holds. If there is none, make one with `challenge.random_token` before the first answer. Keep it while the challenge lasts, also when the page is opened again.
+- **Never pass a value that several people share**, such as a constant or an application's identifier. One link could then sign in twice, though never without the right answer. The library cannot detect that. It refuses a value shorter than 22 bytes as `Malformed`, and that uses no guess.
+- **Ask for the answer again after `VerifyUnanswered`.** The same browser with the same answer asks the same question and gets its evidence. Another answer is judged as a new one. A page that posts without the answer after an outage must now send it.
+- **Another browser that sends the right answer to a used challenge is refused** as `Consumed`. So is the same person after the cookie is lost.
+- **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer from the same browser returns the same evidence until then, also when no reply was lost. Keep the record also after the session ended, for example at sign-out. When a recorded identity comes back after its session ended, refuse it, and let the person request a new code.
+- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess. The same code typed again in the same browser uses no other one.
+- **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every new answer is refused as `Exhausted`, also the right one, and the person requests a new code. A wrong answer that the same browser repeats is still refused as `WrongAnswer`. A custom store that applies `store.verify_row` needs no change for this.
+- **Evidence ends when the challenge expires**, ten minutes after issue by default. In 0.4 it could be asked for until retention ended. After expiry the right answer to a used challenge is refused as `Expired`, as for an unused one.
+- After an unanswered `issue` or `revoke`, call it again.
+- An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
+
+| 0.4                                                       | 0.5                                                              |
+| --------------------------------------------------------- | ---------------------------------------------------------------- |
+| `Issued(a)`, `issued.challenge`                           | `Issued`, `issued.id`, `issued.expires_at`                       |
+| `VerifyError(a)`, `IssueError(a)`, `RevokeError(a)`       | `VerifyError`, `IssueError`, `RevokeError`                       |
+| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(fault)`                                        |
+| `IssueFailed(store.Capacity)`                             | `StoreFull`                                                      |
+| `IssueFailed(fault)`, `IssueUnknown(recovery)`            | `IssueUnanswered(fault)`                                         |
+| `InvalidIssue(challenge.InvalidDestination)`              | `InvalidDestination`                                             |
+| `RevokeFailed(fault)`, `RevokeUnknown(recovery)`          | `RevokeUnanswered(fault)`                                        |
+| `RevokeRefused(store.Consumed)`, `(store.Expired)`        | `RevokeRefused(store.AlreadyConsumed)`, `(store.AlreadyExpired)` |
+| `RevokeRefused(store.Missing)`, `(store.BindingMismatch)` | `RevokeRefused(store.NoSuchChallenge)`, `(store.OtherBinding)`   |
+| `RevokeRefused(store.Malformed)`                          | `RevokeRefused(store.NoSuchChallenge)`                           |
+
+`challenge.revoke` returns the same `store.RevokeRefusal`.
+
+**A custom store** changes in four places:
+
+- `store.Fault` is `Unavailable` or `IncompatibleData`. Return `Unavailable` where you returned `Unknown`.
+- `now` returns the milliseconds alone. `store.Instant` and the incarnation are gone.
+- `issue` returns `Ok(Ok(Nil))`, or `Ok(Error(store.Full))` when the store is full. It must never replace a stored identifier: answer `Error(store.IncompatibleData)`. `store.same_issue` is gone.
+- `revoke` returns `store.RevokeRefusal`, as `store.revoke_row` does. A challenge that is not stored is `NoSuchChallenge`.
+
+The documentation of `correio/passwordless/store` lists every rule that a store must keep.

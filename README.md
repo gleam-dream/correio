@@ -30,7 +30,7 @@ Correio does not provide an outbox, delivery scheduler, bounce processing, inbou
 - Bounded capture with checkpoints and timed matching helpers for testing application email flows.
 - An optional read-only HTTP handler for inspecting a capture in a development environment.
 - Magic-link and email-code challenges bound to an application subject, purpose, scope, and destination.
-- Opaque verification evidence and recovery handles for uncertain challenge operations.
+- Opaque verification evidence, and a right answer that still gets it in the same browser when the store's first reply was lost.
 - The same challenge rules as pure functions, for a runtime that owns storage, the clock, and identifiers.
 - In-memory challenge storage or an optional PostgreSQL adapter over a caller-owned pool.
 
@@ -149,7 +149,7 @@ The `welcome` function in the [runnable example](apps/passwordless_demo/src/usag
 
 ## Passwordless verification
 
-The application supplies a stable secret of 32–4096 cryptographically random bytes across restarts and a store for its native subject type. The service is a layer over `correio/challenge`: it is built from a `challenge.Config`, and its challenges and evidence are that module's values. `passwordless.issue` returns the challenge with its answer and issue time; it does not send email. The application delivers the answer, verifies it with the current trusted destination, applies its own account policy, and publishes its own session. See the [memory example](apps/passwordless_demo/src/usage/passwordless_memory.gleam) for issue, verify, refusal, revocation, and recovery, or the [PostgreSQL example](apps/passwordless_demo/src/usage/passwordless_postgres.gleam) for explicit migration and cleanup.
+The application supplies a stable secret of 32–4096 cryptographically random bytes across restarts and a store for its native subject type. The service is a layer over `correio/challenge`: it is built from a `challenge.Config`, and its evidence is that module's value. `passwordless.issue` returns the challenge's identifier, answer, issue time, and expiry; it does not send email. The application delivers the answer, passes each submitted answer to `passwordless.verify` with the current trusted destination and the random value of the browser's sign-in cookie, applies its own account policy, and publishes its own session. See the [memory example](apps/passwordless_demo/src/usage/passwordless_memory.gleam) for issue, verify, refusal, revocation, and a verification without an answer, or the [PostgreSQL example](apps/passwordless_demo/src/usage/passwordless_postgres.gleam) for explicit migration and cleanup.
 
 ### Without a Correio store
 
@@ -252,8 +252,9 @@ Correio takes no idempotency key. Neither SMTP nor the provider adapters offer d
 
 - `Accepted` means the provider accepted the submission; it does not confirm inbox delivery. Every receipt carries the message's own `Message-ID` header value (`receipt.message_id`), the identity the application gave it, for matching later bounces and replies; it does not deduplicate sends. `OutcomeUnknown` means submission may have occurred, so do not retry it automatically.
 - Captured messages can contain login links, codes, addresses, and blind recipients. Mount the mailbox only in development and put it behind application access control.
-- Memory storage is bounded, runs only as a child of the application's supervisor (`memory.supervised`), and is reached by the name it was registered under (`memory.store`). A restart empties it. A full memory store discards expired, unconsumed challenges to admit new ones and removes rows past retention on its own timer; rate-limit issuance in the application. The PostgreSQL adapter requires explicit migration and cleanup; the application owns the pool.
-- Keep a challenge operation's recovery handle when its outcome is unknown and resolve that operation through `recover_issue`, `recover_verify`, or `recover_revoke`.
+- Memory storage is bounded, runs only as a child of the application's supervisor (`memory.supervised`), and is reached by the name it was registered under (`memory.store`). A restart empties it. A full memory store discards expired challenges to admit new ones and removes rows past retention on its own timer; rate-limit issuance in the application. The PostgreSQL adapter requires explicit migration and cleanup; the application owns the pool.
+- `verify` recognises a browser by the random value that the application keeps in its sign-in cookie. Make it before the first answer, for example with `challenge.random_token`, and keep it while the challenge lasts. Never use one value for several people, such as a constant: one link could then sign in twice, and the library cannot detect it.
+- When `verify` returns `VerifyUnanswered`, the challenge may be consumed. The person types the answer again in the same browser and gets the evidence. The right answer from that browser returns the same evidence each time, so start one session for each `challenge.verification_id`, and record that identity until the challenge expires, also after the session ended. When a recorded identity comes back after its session ended, refuse it, and let the person request a new code. After an unanswered `issue` or `revoke`, call it again.
 
 ## Development
 

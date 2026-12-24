@@ -109,9 +109,10 @@ fn issue_verify(service: passwordless.Service(String)) -> String {
       case
         passwordless.verify(
           service,
-          challenge.id(issued.challenge),
+          issued.id,
           "reader@example.test",
           issued.answer,
+          challenge.random_token(),
         )
       {
         Ok(_) -> "accepted"
@@ -135,9 +136,10 @@ fn contention(
     case
       passwordless.verify(
         service,
-        challenge.id(issued.challenge),
+        issued.id,
         "reader@example.test",
         issued.answer,
+        challenge.random_token(),
       )
     {
       Ok(_) -> "accepted"

@@ -20,23 +20,23 @@
     body: [The stable identity of one confirmed consumption. An application uses it as the idempotency identity of its own session publication.],
   ),
   (
-    slug: "term-recovery",
-    title: [Recovery],
-    body: [An opaque retained command that resolves an uncertain storage acknowledgement without issuing another challenge or granting another consumption.],
+    slug: "term-browser-value",
+    title: [Browser value],
+    body: [The random value that an application keeps in the sign-in cookie of one browser. It lets the challenge service recognise an answer submitted again by that browser as the same question. It gives no evidence without that answer.],
   ),
   (
     slug: "term-retention",
     title: [Retention],
-    body: [The interval during which terminal challenge records preserve replay refusal and recovery receipts after their authentication opportunity ends.],
+    body: [The interval after expiry during which a stored challenge still tells the right answer that it expired or was revoked. It gives no evidence.],
   ),
   (
     slug: "term-attempt-budget",
     title: [Attempt budget],
-    body: [The bounded number of wrong answers an active #term("term-challenge") accepts before it is exhausted.],
+    body: [The bounded number of wrong answers a #term("term-challenge") accepts before it is exhausted. An answer submitted again with the same #term("term-browser-value") counts once.],
   ),
   (
     slug: "term-challenge-store",
     title: [Challenge store],
-    body: [A typed port whose operations atomically serialize issue, verification, recovery, and revocation, including time sampling and attempt accounting. A generic compare-and-set does not satisfy it.],
+    body: [A typed port whose operations atomically serialize issue, verification, and revocation, including time sampling and attempt accounting. A generic compare-and-set does not satisfy it.],
   ),
 )

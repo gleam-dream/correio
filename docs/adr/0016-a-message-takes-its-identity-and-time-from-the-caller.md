@@ -4,6 +4,9 @@
 
 Status: accepted
 
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes issue
+recovery, so an issue time belongs to one issue.
+
 ## Decision
 
 `message.new` requires the message's identity and time:

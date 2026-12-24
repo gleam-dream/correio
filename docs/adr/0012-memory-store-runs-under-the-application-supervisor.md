@@ -5,6 +5,9 @@
 Status: accepted
 Date: 2026-11-25
 
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes the
+incarnation, `Unknown`, and `IssueExpired` below.
+
 ## Decision
 
 The in-memory challenge store starts only as a child specification

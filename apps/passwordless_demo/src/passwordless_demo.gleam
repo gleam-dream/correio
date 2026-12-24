@@ -78,12 +78,6 @@ type Mode {
   Code
 }
 
-type Verification {
-  AwaitingAnswer(Option(String))
-  VerificationUnknown(auth.VerifyRecovery(AccountId))
-  Confirmed(challenge.Verified(AccountId))
-}
-
 type Pending {
   Pending(
     account: AccountId,
@@ -92,13 +86,20 @@ type Pending {
     browser: String,
     csrf: String,
     mode: Mode,
-    verification: Verification,
+    /// The answer of an opened link. It stays empty for a code.
+    link_answer: String,
     expires_at: Int,
   )
 }
 
 type Session {
   Session(principal: identity.Principal, expires_at: Int)
+}
+
+/// The session that a verification started. The record outlives the session, so
+/// the same evidence cannot start another one.
+type Publication {
+  Publication(session: String, expires_at: Int)
 }
 
 type Window {
@@ -115,7 +116,7 @@ type State {
     account: Account,
     pending: Dict(String, Pending),
     sessions: Dict(String, Session),
-    publications: Dict(String, String),
+    publications: Dict(String, Publication),
     admission: Dict(String, Window),
     fail_publication: Bool,
   )
@@ -387,19 +388,19 @@ fn issue_and_send(job: IssueJob, account: AccountId) -> Nil {
 fn record_and_send(
   job: IssueJob,
   account: AccountId,
-  issued: auth.Issued(AccountId),
+  issued: auth.Issued,
   mail: message.Message,
 ) -> Nil {
   let pending =
     Pending(
       account,
-      challenge.id(issued.challenge),
+      issued.id,
       job.destination,
       job.browser,
       challenge.random_token(),
       job.mode,
-      AwaitingAnswer(None),
-      challenge.expires_at(issued.challenge),
+      "",
+      issued.expires_at,
     )
   // The pending state exists before the mail does, so a link opened as soon
   // as it arrives finds it.
@@ -425,9 +426,9 @@ fn record(state: State, pending: Pending) -> #(State, Bool) {
 fn sign_in_mail(
   job: IssueJob,
   to: address.Address,
-  issued: auth.Issued(AccountId),
+  issued: auth.Issued,
 ) -> Result(message.Message, Nil) {
-  let id = challenge.id(issued.challenge)
+  let id = issued.id
   let body = case job.mode {
     Link -> job.origin <> "/login?id=" <> id <> "&answer=" <> issued.answer
     Code ->
@@ -498,11 +499,7 @@ fn landing(
         <= 128
       {
         True -> {
-          let pending =
-            Pending(..pending, verification: case pending.verification {
-              AwaitingAnswer(_) -> AwaitingAnswer(Some(field(fields, "answer")))
-              phase -> phase
-            })
+          let pending = Pending(..pending, link_answer: field(fields, "answer"))
           #(
             State(
               ..state,
@@ -539,39 +536,49 @@ fn confirm_page(
   }
 }
 
+/// A browser that already has this challenge keeps its value, so the store
+/// recognises a code that it types again. Any other browser gets its own.
 fn code_page(
   state: State,
   request: Request(String),
 ) -> #(State, Response(String)) {
   let id = query(request) |> field("id")
-  let found =
-    state.pending
-    |> dict.values
-    |> list.find(fn(pending) { pending.id == id && pending.mode == Code })
-  case found, dict.size(state.pending) < most_pending {
-    Ok(pending), True -> {
-      let browser = challenge.random_token()
-      let pending =
-        Pending(
-          ..pending,
-          browser:,
-          csrf: challenge.random_token(),
-          verification: AwaitingAnswer(None),
-        )
-      let state =
-        State(..state, pending: dict.insert(state.pending, browser, pending))
-      #(
-        state,
-        Response(
-          200,
-          [#("set-cookie", cookie("browser", browser)), ..security_headers()],
-          "<form method=post action=/confirm><input type=hidden name=csrf value="
-            <> pending.csrf
-            <> "><input name=answer><button>Sign in with code</button></form>",
-        ),
-      )
-    }
-    _, _ -> #(state, response(403, "Request refused"))
+  let known = dict.get(state.pending, cookie_value(request, "browser"))
+  let found = case known {
+    Ok(pending) if pending.id == id && pending.mode == Code -> Ok(pending)
+    _ ->
+      case dict.size(state.pending) < most_pending {
+        True ->
+          dict.values(state.pending)
+          |> list.find(fn(pending) { pending.id == id && pending.mode == Code })
+          |> result.map(fn(pending) {
+            Pending(
+              ..pending,
+              browser: challenge.random_token(),
+              csrf: challenge.random_token(),
+            )
+          })
+        False -> Error(Nil)
+      }
+  }
+  case found {
+    Ok(pending) -> #(
+      State(
+        ..state,
+        pending: dict.insert(state.pending, pending.browser, pending),
+      ),
+      Response(
+        200,
+        [
+          #("set-cookie", cookie("browser", pending.browser)),
+          ..security_headers()
+        ],
+        "<form method=post action=/confirm><input type=hidden name=csrf value="
+          <> pending.csrf
+          <> "><input name=answer><button>Sign in with code</button></form>",
+      ),
+    )
+    Error(_) -> #(state, response(403, "Request refused"))
   }
 }
 
@@ -591,72 +598,36 @@ fn confirm(
         && pending.destination == state.account.email
       {
         False -> #(state, response(403, "Request refused"))
-        True ->
-          case pending.verification {
-            Confirmed(evidence) -> publish(state, pending, evidence, request)
-            VerificationUnknown(recovery) ->
-              verification_result(
-                state,
-                pending,
-                request,
-                auth.recover_verify(recovery),
-              )
-            AwaitingAnswer(link_answer) -> {
-              let answer = case pending.mode {
-                Code -> field(fields, "answer")
-                Link -> option.unwrap(link_answer, "")
-              }
-              verification_result(
-                state,
-                pending,
-                request,
-                auth.verify(
-                  state.service,
-                  pending.id,
-                  state.account.email,
-                  answer,
-                ),
-              )
-            }
+        True -> {
+          // Every confirmation proves the answer, also after an earlier one:
+          // the cookie alone is no proof. The same browser gets its evidence
+          // again until the challenge expires.
+          let answer = case pending.mode {
+            Code -> field(fields, "answer")
+            Link -> pending.link_answer
           }
+          case
+            auth.verify(
+              state.service,
+              pending.id,
+              state.account.email,
+              answer,
+              browser,
+            )
+          {
+            Ok(evidence) -> publish(state, pending, evidence, request)
+            Error(auth.Refused(_)) -> #(
+              state,
+              response(403, "Challenge refused"),
+            )
+            Error(auth.VerifyUnanswered(_)) -> #(
+              state,
+              response(503, "Verification pending; retry confirmation"),
+            )
+          }
+        }
       }
     Error(_) -> #(state, response(403, "Request refused"))
-  }
-}
-
-fn verification_result(
-  state: State,
-  pending: Pending,
-  request: Request(String),
-  outcome: Result(challenge.Verified(AccountId), auth.VerifyError(AccountId)),
-) -> #(State, Response(String)) {
-  case outcome {
-    Ok(evidence) -> publish(state, pending, evidence, request)
-    Error(auth.Refused(_)) -> {
-      let pending = Pending(..pending, verification: AwaitingAnswer(None))
-      #(
-        State(
-          ..state,
-          pending: dict.insert(state.pending, pending.browser, pending),
-        ),
-        response(403, "Challenge refused"),
-      )
-    }
-    Error(auth.VerifyFailed(_)) -> #(
-      state,
-      response(503, "Verification unavailable; retry confirmation"),
-    )
-    Error(auth.VerifyUnknown(recovery)) -> {
-      let pending =
-        Pending(..pending, verification: VerificationUnknown(recovery))
-      #(
-        State(
-          ..state,
-          pending: dict.insert(state.pending, pending.browser, pending),
-        ),
-        response(503, "Verification pending; retry confirmation"),
-      )
-    }
   }
 }
 
@@ -666,48 +637,59 @@ fn publish(
   evidence: challenge.Verified(AccountId),
   request: Request(String),
 ) -> #(State, Response(String)) {
-  let pending = Pending(..pending, verification: Confirmed(evidence))
-  let state =
-    State(
-      ..state,
-      pending: dict.insert(state.pending, pending.browser, pending),
-    )
-  case state.fail_publication {
-    True -> #(
+  let id = challenge.verification_id(evidence)
+  let known = dict.get(state.publications, id)
+  case state.fail_publication, known {
+    True, _ -> #(
       State(..state, fail_publication: False),
       response(503, "Session publication pending; retry confirmation"),
     )
-    False -> {
-      let publication = challenge.verification_id(evidence)
-      let session_id =
-        dict.get(state.publications, publication)
-        |> result.unwrap(challenge.random_token())
-      let sessions =
-        state.sessions
-        |> dict.delete(cookie_value(request, "session"))
-        |> dict.insert(
-          session_id,
-          Session(
-            identity.from_email(evidence),
-            challenge.authenticated_at(evidence) + 600_000,
-          ),
+    False, Ok(publication) ->
+      case dict.has_key(state.sessions, publication.session) {
+        True -> sign_in(state, publication.session, evidence, request)
+        False -> #(
+          state,
+          response(403, "This sign-in has ended; request a new one"),
         )
-      let state =
-        State(
-          ..state,
-          sessions:,
-          publications: dict.insert(state.publications, publication, session_id),
-        )
-      #(
-        state,
-        Response(
-          200,
-          [#("set-cookie", cookie("session", session_id)), ..security_headers()],
-          "Signed in",
-        ),
-      )
-    }
+      }
+    False, Error(_) ->
+      case dict.size(state.publications) < most_publications {
+        True -> {
+          let session_id = challenge.random_token()
+          let publication = Publication(session_id, pending.expires_at)
+          let publications = dict.insert(state.publications, id, publication)
+          State(..state, publications:)
+          |> sign_in(session_id, evidence, request)
+        }
+        False -> #(state, response(503, "Too many sign-ins; retry later"))
+      }
   }
+}
+
+fn sign_in(
+  state: State,
+  session_id: String,
+  evidence: challenge.Verified(AccountId),
+  request: Request(String),
+) -> #(State, Response(String)) {
+  let sessions =
+    state.sessions
+    |> dict.delete(cookie_value(request, "session"))
+    |> dict.insert(
+      session_id,
+      Session(
+        identity.from_email(evidence),
+        challenge.authenticated_at(evidence) + 600_000,
+      ),
+    )
+  #(
+    State(..state, sessions:),
+    Response(
+      200,
+      [#("set-cookie", cookie("session", session_id)), ..security_headers()],
+      "Signed in",
+    ),
+  )
 }
 
 fn session(
@@ -754,17 +736,22 @@ fn admit(state: State, key: String, limit: Int, now: Int) -> #(State, Bool) {
 /// Sign-ins that may wait for confirmation at one time.
 const most_pending = 100
 
+/// Verifications whose session is recorded at one time.
+const most_publications = 1000
+
 fn prune(state: State, now: Int) -> State {
-  let sessions =
-    dict.filter(state.sessions, fn(_, value) { value.expires_at > now })
   State(
     ..state,
     pending: dict.filter(state.pending, fn(_, value) {
       value.expires_at + 60_000 > now
     }),
-    sessions:,
-    publications: dict.filter(state.publications, fn(_, session) {
-      dict.has_key(sessions, session)
+    sessions: dict.filter(state.sessions, fn(_, value) {
+      value.expires_at > now
+    }),
+    // Kept as long as the pending state that could ask for the evidence again,
+    // also after the session ended.
+    publications: dict.filter(state.publications, fn(_, value) {
+      value.expires_at + 60_000 > now
     }),
     admission: dict.filter(state.admission, fn(_, window) {
       window.start + 60_000 > now

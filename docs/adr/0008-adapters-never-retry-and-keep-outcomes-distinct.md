@@ -2,6 +2,9 @@
 
 <a id="adr-0008"></a>
 
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes the storage
+decision below: the unknown result with a recovery handle.
+
 ## Decision
 
 - No adapter and no library path retries a submission after possible transmission.

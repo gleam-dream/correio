@@ -30,7 +30,9 @@
 ////   expired challenge.
 //// - A command identifier names one verification attempt. A retry of the same
 ////   attempt reuses it, and receives the original outcome; a new attempt uses
-////   a new identifier.
+////   a new identifier. Never present another answer under the identifier that
+////   consumed the challenge: a wrong one is not counted, so guessing would have
+////   no limit.
 //// - Challenge identifiers and answers can be derived or generated. An answer
 ////   must carry enough randomness for its purpose: `random_token` and
 ////   `random_code` generate the same answers as the store-backed service.
@@ -48,6 +50,7 @@
 
 import correio/passwordless/store
 import gleam/bit_array
+import gleam/bool
 import gleam/list
 import gleam/result
 import gleam/string
@@ -89,8 +92,8 @@ pub type StoredError {
   /// Attempts or recorded wrong commands are out of bounds, malformed, or
   /// repeated, or together account for no attempt at all.
   InconsistentAttempts
-  /// A consumption that is malformed, at or after expiry, by a command
-  /// recorded as wrong, or with no attempt left.
+  /// A consumption that is malformed, at or after expiry, or by a command
+  /// recorded as wrong.
   InconsistentStatus
 }
 
@@ -178,6 +181,7 @@ pub fn issue(
   answer answer: String,
   now now: Int,
 ) -> Result(Challenge(a), IssueError) {
+  // Checked before signing, so an oversized value is not hashed.
   case
     valid_binding(id),
     valid_binding(destination),
@@ -187,7 +191,27 @@ pub fn issue(
     _, False, _ -> Error(InvalidDestination)
     _, _, False -> Error(InvalidAnswer)
     True, True, True ->
-      store.Row(
+      issue_command(config, id, subject, destination, answer, now)
+      |> result.map(fn(command) { Challenge(store.issued(command)) })
+      |> result.replace_error(InvalidDestination)
+  }
+}
+
+/// The store command that issues a challenge, or an error for an invalid
+/// destination.
+@internal
+pub fn issue_command(
+  config: Config,
+  id: String,
+  subject: a,
+  destination: String,
+  answer: String,
+  now: Int,
+) -> Result(store.Issue(a), Nil) {
+  case valid_binding(destination) {
+    False -> Error(Nil)
+    True ->
+      Ok(store.Issue(
         id:,
         subject:,
         scope: config.scope,
@@ -197,21 +221,18 @@ pub fn issue(
         expires_at: now + config.ttl_ms,
         retain_until: now + config.ttl_ms + config.retention_ms,
         attempts: config.attempts,
-        status: store.Active,
-        failed_commands: [],
-      )
-      |> Challenge
-      |> Ok
+      ))
   }
 }
 
 /// Checks an answer against the trusted current destination. The answer is
 /// compared in constant time before the state is examined: a wrong answer to
-/// a consumed, revoked, or expired challenge is refused as `WrongAnswer` and
-/// changes nothing. A wrong answer on an active challenge spends one attempt;
-/// a right one consumes it, and either is refused as `Exhausted` once no
-/// attempt is left. A retry of the consuming command returns the
-/// original receipt while retention lasts.
+/// a revoked or expired challenge is refused as `WrongAnswer` and changes
+/// nothing. Until a challenge expires, consumed or not, a wrong answer spends
+/// one attempt. Once none is left, every new command is refused as `Exhausted`,
+/// also with the right answer. A command that was refused as `WrongAnswer` gets
+/// that refusal again and spends nothing. A right answer consumes an active
+/// challenge, and a retry of the consuming command returns the original receipt.
 ///
 /// Store the returned challenge atomically with acting on the result.
 pub fn verify(
@@ -239,7 +260,7 @@ pub fn revoke(
   config: Config,
   challenge: Challenge(a),
   now now: Int,
-) -> #(Challenge(a), Result(Nil, store.Refusal)) {
+) -> #(Challenge(a), Result(Nil, store.RevokeRefusal)) {
   let #(row, result) =
     store.revoke_row(
       challenge.row,
@@ -275,7 +296,6 @@ pub fn from_stored(
   let status_ok = case stored.status {
     store.Spent(command, at) ->
       valid_binding(command)
-      && stored.attempts > 0
       && at < stored.expires_at
       && !list.contains(stored.failed_commands, command)
     store.Active | store.Withdrawn | store.TimedOut -> True
@@ -389,6 +409,34 @@ pub fn verify_command(
         verifier: verifier(config, id, destination, answer),
       ))
   }
+}
+
+/// The command of one browser with one answer. Its identity is derived from
+/// `browser` and the keyed verifier, so asking again is the same command. The
+/// verifier covers the challenge, destination, scope and purpose.
+@internal
+pub fn browser_command(
+  config: Config,
+  id: String,
+  destination: String,
+  answer: String,
+  browser: String,
+) -> Result(store.Verify, store.Refusal) {
+  let size = bit_array.byte_size(bit_array.from_string(browser))
+  // Checked before signing, so an oversized value is not hashed.
+  use <- bool.guard(
+    size < 22
+      || !valid_binding(browser)
+      || !valid_binding(destination)
+      || !valid_answer(answer),
+    Error(store.Malformed),
+  )
+  // The PostgreSQL table holds identities of 43 characters, here 172 bits.
+  let command =
+    ["correio-command-v1", browser, verifier(config, id, destination, answer)]
+    |> config.sign
+    |> string.slice(0, 43)
+  verify_command(config, id, command, destination, answer)
 }
 
 /// The store command that revokes challenge `id`.
