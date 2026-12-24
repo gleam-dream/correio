@@ -5,6 +5,7 @@ import correio/passwordless/store
 import gleam/erlang/process
 import gleam/int
 import gleam/list
+import gleam/option.{None}
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
 import gleeunit/should
@@ -411,10 +412,7 @@ pub fn the_service_and_the_pure_core_agree_test() {
       }
       clock_set(clock, now)
       let from_service = case
-        auth.verify(
-          service,
-          auth.attempt(service, served_id, destination, given),
-        )
+        auth.verify(service, served_id, destination, given, None)
       {
         Ok(evidence) ->
           Ok(#(
@@ -487,7 +485,7 @@ pub fn the_service_and_the_pure_core_agree_on_revocation_test() {
     _, _ -> panic as "revocation disagrees"
   }
   let assert Error(auth.Refused(reason)) =
-    auth.verify(service, auth.attempt(service, served_id, email, right))
+    auth.verify(service, served_id, email, right, None)
   challenge.verify(
     config(),
     pure,

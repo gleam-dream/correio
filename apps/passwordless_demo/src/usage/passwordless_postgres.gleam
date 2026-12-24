@@ -6,6 +6,7 @@ import correio/passwordless
 import correio_postgres
 import gleam/erlang/process
 import gleam/int
+import gleam/option.{None}
 import gleam/result
 import pog
 
@@ -50,7 +51,10 @@ pub fn run(database_url: String) -> Nil {
   let assert Ok(evidence) =
     passwordless.verify(
       auth,
-      passwordless.attempt(auth, issued.id, "alice@example.com", issued.answer),
+      issued.id,
+      "alice@example.com",
+      issued.answer,
+      None,
     )
   assert challenge.subject(evidence) == AccountId(42)
 

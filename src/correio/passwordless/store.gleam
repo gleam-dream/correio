@@ -43,7 +43,7 @@ pub type RevokeRefusal {
   AlreadyExpired
 }
 
-/// Why an attempt was refused.
+/// Why an answer was refused.
 pub type Refusal {
   Missing
   Expired

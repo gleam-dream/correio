@@ -405,11 +405,10 @@ pub fn verify_command(
   }
 }
 
-/// The command under this configuration's scope and purpose. The verifier covers
-/// both, so a command made for others never matches.
+/// The wrong answers this configuration allows.
 @internal
-pub fn bind(config: Config, command: store.Verify) -> store.Verify {
-  store.Verify(..command, scope: config.scope, purpose: config.purpose)
+pub fn max_attempts(config: Config) -> Int {
+  config.attempts
 }
 
 /// The store command that revokes challenge `id`.

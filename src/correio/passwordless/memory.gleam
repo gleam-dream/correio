@@ -2,8 +2,8 @@
 //// supervisor.
 ////
 //// Restart loses all rows. A challenge that was issued before it answers
-//// `Missing`, used or not, so its person needs a new one. An attempt whose
-//// reply was lost also answers `Missing`, although it may have succeeded.
+//// `Missing`, used or not, so its person needs a new one. An answer whose
+//// reply was lost also gets `Missing`, although it may have been right.
 ////
 //// The store process removes rows past retention on its own timer, so an
 //// application need not schedule `cleanup`. Capacity still bounds retained

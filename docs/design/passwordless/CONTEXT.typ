@@ -20,9 +20,9 @@
     body: [The stable identity of one confirmed consumption. An application uses it as the idempotency identity of its own session publication.],
   ),
   (
-    slug: "term-attempt",
-    title: [Attempt],
-    body: [One submission of an answer by a person, with its own identity. Asking the store about the same attempt again returns the answer recorded for it, and never judges it a second time.],
+    slug: "term-unanswered",
+    title: [Unanswered value],
+    body: [What an application keeps after verification had no answer. It lets the challenge service recognise an answer submitted again as the same question. It gives no evidence without that answer.],
   ),
   (
     slug: "term-retention",
@@ -32,7 +32,7 @@
   (
     slug: "term-attempt-budget",
     title: [Attempt budget],
-    body: [The bounded number of wrong answers an active #term("term-challenge") accepts before it is exhausted.],
+    body: [The bounded number of wrong answers a #term("term-challenge") accepts before it is exhausted. An answer asked again with its #term("term-unanswered") counts once.],
   ),
   (
     slug: "term-challenge-store",
