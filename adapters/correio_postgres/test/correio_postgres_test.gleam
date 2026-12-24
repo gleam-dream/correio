@@ -233,6 +233,43 @@ pub fn database_expiry_is_sampled_after_actual_row_lock_wait_test() {
   stop_pool(admin.pid)
 }
 
+/// The adapter saves the guesses at a used challenge and reads such a row back,
+/// also with none left. In sequence and at once, never more are judged than the
+/// limit, and the right answer gets no evidence afterwards.
+pub fn database_guesses_at_a_used_challenge_are_limited_test() {
+  let admin = connect()
+  postgres.migrate(admin.data) |> should.equal(Ok(Nil))
+  let svc = service(admin)
+  let pools = list.repeat(Nil, 12) |> list.map(fn(_) { connect() })
+  let guess = fn(id) {
+    fn(pool) {
+      auth.verify(
+        service(pool),
+        auth.attempt(service(pool), id, email, "incorrect"),
+      )
+    }
+  }
+  list.each([list.map, parallel], fn(ask) {
+    let assert Ok(issued) =
+      auth.issue(svc, Account(7), email, auth.EmailCode(6))
+    let right = auth.attempt(svc, issued.id, email, issued.answer)
+    let assert Ok(_) = auth.verify(svc, right)
+    let replies = ask(pools, guess(issued.id))
+    list.count(replies, fn(reply) {
+      reply == Error(auth.Refused(store.WrongAnswer))
+    })
+    |> should.equal(5)
+    list.count(replies, fn(reply) {
+      reply == Error(auth.Refused(store.Exhausted))
+    })
+    |> should.equal(7)
+    auth.verify(svc, right)
+    |> should.equal(Error(auth.Refused(store.Exhausted)))
+  })
+  list.each(pools, fn(pool) { stop_pool(pool.pid) })
+  stop_pool(admin.pid)
+}
+
 /// Waits until the database clock reaches `time`.
 fn wait_for_time(db: pog.Connection, time: Int) -> Nil {
   let assert Ok(_) =

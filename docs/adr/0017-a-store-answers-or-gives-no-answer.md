@@ -12,7 +12,8 @@ recovery handles in
 [ADR 0015](0015-challenge-rules-are-pure-functions-the-service-applies.md), and
 in ADR 0015 also that an issue reads the stored row back. In
 [ADR 0013](0013-verification-proves-the-secret-before-disclosing-state.md) it
-supersedes how long a consumed challenge returns its receipt.
+supersedes how long a consumed challenge returns its receipt, and that a wrong
+answer to it records nothing.
 
 ## Decision
 
@@ -33,6 +34,9 @@ supersedes how long a consumed challenge returns its receipt.
 - A used challenge returns its evidence again only until it expires. From then
   on it answers and changes as an unused one: the right answer is refused as
   `Expired`, and a full memory store may discard it.
+- Until it expires, a used challenge counts wrong answers together with those
+  given before it was used. Once none is left, every answer is refused as
+  `Exhausted`, also the one that consumed it.
 
 ## Rationale
 
@@ -56,6 +60,11 @@ supersedes how long a consumed challenge returns its receipt.
   after a lost reply takes seconds or minutes, and the challenge still lasts
   then. Retention now decides only how long the right answer hears `Expired` or
   `Revoked`, and not `Missing`.
+- A used challenge has something to protect while it still returns evidence. ADR
+  0013 recorded nothing on it, because a settled challenge had no authentication
+  opportunity to spend. Counting in the same way as on an unused challenge also
+  hides which of the two it is: without the right answer, both give the same
+  replies and record the same.
 - An issue handle held the login code in plain text, so an error in a log
   showed a code that recovery could still make valid.
 
@@ -78,6 +87,13 @@ supersedes how long a consumed challenge returns its receipt.
   answer. The first right answer after expiry replaces the stored consumption
   with the status of an expired challenge.
 - A person whose reply was lost just before expiry requests a new code.
+- Anyone who knows the identifier can use up the guesses of a used challenge, as
+  of an unused one. A person whose reply was lost then requests a new code. The
+  same happens when the person's own wrong answers, before and after the right
+  one, reach the limit. With a limit of one, a single wrong answer after the
+  lost reply is enough.
+- A stored challenge can be used and have no attempt left. `from_stored` in
+  release 0.4 refuses such a row.
 - The PostgreSQL table does not change.
 
 ## Verification

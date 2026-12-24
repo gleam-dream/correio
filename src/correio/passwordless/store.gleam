@@ -141,16 +141,19 @@ pub fn issued(command: Issue(a)) -> Row(a) {
 
 /// Apply only while holding row authority. Time must be read after the lock.
 ///
-/// How a settled challenge ended is disclosed only with proof of its secret.
-/// The verifier is compared in constant time before any state is examined. A
-/// row that can no longer be spent (consumed, withdrawn, timed out, or past its
-/// expiry) answers a wrong verifier as `WrongAnswer` and records nothing. Only
-/// the right verifier learns the real refusal, or receives the original receipt
-/// when it retries the command that spent the row before the row expires.
-/// Without that proof a caller can still learn that the binding does not match,
-/// or that a live challenge has no attempt left.
+/// How a challenge ended is disclosed only with proof of its secret. The
+/// verifier is compared in constant time before any state is examined.
 ///
-/// Once a row has expired, a consumed one answers and changes as an unused one.
+/// A wrong verifier cannot tell a consumed row from an unused one. Until the row
+/// expires, both record it and answer `WrongAnswer`, and both answer `Exhausted`
+/// to everyone once no attempt is left. A consumed row counts because it still
+/// returns its receipt to the command that spent it: without the count, that
+/// receipt could be reached by guessing. A row that is withdrawn, timed out, or
+/// past its expiry gives no receipt. It answers `WrongAnswer` and records
+/// nothing.
+///
+/// A wrong verifier under the identity of the command that spent the row is not
+/// recorded, so each presented answer needs its own identity.
 pub fn verify_row(
   row: Row(a),
   command: Verify,
@@ -167,51 +170,49 @@ pub fn verify_row(
       case list.contains(row.failed_commands, command.command) {
         True -> #(row, Error(WrongAnswer))
         False ->
-          case row.status == Active && now < row.expires_at, proven {
-            True, _ -> verify_live(row, command, now, proven)
-            False, False -> #(row, Error(WrongAnswer))
-            False, True -> settled(row, command, now)
+          case row.status {
+            Active | Spent(_, _) if now < row.expires_at ->
+              judge(row, command, now, proven)
+            Withdrawn if proven && now < row.retain_until -> #(
+              row,
+              Error(Revoked),
+            )
+            _ if proven -> #(Row(..row, status: TimedOut), Error(Expired))
+            _ -> #(row, Error(WrongAnswer))
           }
       }
   }
 }
 
-fn verify_live(
+/// Judges an answer to a consumed or unused row that has not expired.
+fn judge(
   row: Row(a),
   command: Verify,
   now: Int,
   proven: Bool,
 ) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case row.attempts <= 0, proven {
-    True, _ -> #(row, Error(Exhausted))
-    False, True -> {
+  case row.attempts <= 0, proven, row.status {
+    True, _, _ -> #(row, Error(Exhausted))
+    False, True, Spent(id, at) if id == command.command -> #(
+      row,
+      Ok(Receipt(row, at)),
+    )
+    False, True, Spent(_, _) -> #(row, Error(Consumed))
+    False, True, _ -> {
       let next = Row(..row, status: Spent(command.command, now))
       #(next, Ok(Receipt(next, now)))
     }
-    False, False -> #(
+    False, False, Spent(id, _) if id == command.command -> #(
+      row,
+      Error(WrongAnswer),
+    )
+    False, False, _ -> #(
       Row(..row, attempts: row.attempts - 1, failed_commands: [
         command.command,
         ..row.failed_commands
       ]),
       Error(WrongAnswer),
     )
-  }
-}
-
-/// The real state of a row that can no longer be spent, for a proven caller.
-fn settled(
-  row: Row(a),
-  command: Verify,
-  now: Int,
-) -> #(Row(a), Result(Receipt(a), Refusal)) {
-  case row.status {
-    Spent(id, at) if now < row.expires_at && id == command.command -> #(
-      row,
-      Ok(Receipt(row, at)),
-    )
-    Spent(_, _) if now < row.expires_at -> #(row, Error(Consumed))
-    Withdrawn if now < row.retain_until -> #(row, Error(Revoked))
-    _ -> #(Row(..row, status: TimedOut), Error(Expired))
   }
 }
 

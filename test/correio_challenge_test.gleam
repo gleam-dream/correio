@@ -3,6 +3,7 @@ import correio/passwordless as auth
 import correio/passwordless/memory
 import correio/passwordless/store
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
@@ -153,11 +154,80 @@ pub fn expiry_refuses_the_right_answer_and_hides_it_from_a_wrong_one_test() {
   |> should.equal(Error(store.Expired))
 }
 
-pub fn a_settled_challenge_hides_its_state_from_a_wrong_answer_test() {
-  let #(spent, _) = verify(issued(), "first", answer, 1005)
-  let #(after, result) = verify(spent, "other", "000000", 1006)
-  result |> refusal |> should.equal(Error(store.WrongAnswer))
-  after |> should.equal(spent)
+/// The person's own wrong answers count together with those of anyone who
+/// guesses after the challenge was used.
+pub fn guesses_at_a_used_challenge_are_limited_test() {
+  let #(once, _) = verify(issued(), "a", "000000", 1001)
+  let #(used, _) = verify(once, "first", answer, 1002)
+  // One attempt is left, so the consuming command still gets its evidence.
+  verify(used, "first", answer, 1003).1 |> refusal |> should.equal(Ok(Nil))
+  let #(guessed, reply) = verify(used, "b", "000001", 1004)
+  reply |> refusal |> should.equal(Error(store.WrongAnswer))
+  // A repeated command is counted once.
+  verify(guessed, "b", "000001", 1004).0 |> should.equal(guessed)
+  use command <- list.each(["first", "other"])
+  verify(guessed, command, answer, 1005)
+  |> should.equal(#(guessed, Error(store.Exhausted)))
+}
+
+/// Nobody without the right answer can tell a used challenge from an unused
+/// one: guess by guess both give the same reply, and both record the same,
+/// before and across expiry.
+pub fn a_used_challenge_answers_guesses_as_an_unused_one_test() {
+  use limit <- list.each([1, 2, 5])
+  let assert Ok(rules) = challenge.with_policy(config(), 10, limit, 100)
+  let ask = fn(challenge, command, answer, now) {
+    challenge.verify(
+      rules,
+      challenge,
+      command:,
+      destination: email,
+      answer:,
+      now:,
+    )
+  }
+  use typos <- list.each(list.filter([0, 1, 4], fn(typos) { typos < limit }))
+  let assert Ok(issued) =
+    challenge.issue(
+      rules,
+      id:,
+      subject: Account(7),
+      destination: email,
+      answer:,
+      now: 1000,
+    )
+  let unused =
+    int.range(0, typos, issued, fn(challenge, n) {
+      ask(challenge, "typo" <> int.to_string(n), "wrong", 1001).0
+    })
+  let #(used, consumed) = ask(unused, "first", answer, 1002)
+  consumed |> should.be_ok
+  // The number of guesses before expiry.
+  use before <- list.each([0, 1, 3, 6, 12])
+  let #(used, unused) =
+    int.range(0, 12, #(used, unused), fn(pair, n) {
+      let now = case n < before {
+        True -> 1009
+        False -> 1010
+      }
+      let command = "guess" <> int.to_string(n)
+      let #(used, used_reply) = ask(pair.0, command, "wrong", now)
+      let #(unused, unused_reply) = ask(pair.1, command, "wrong", now)
+      used_reply |> should.equal(unused_reply)
+      let unused_row = challenge.to_stored(unused)
+      store.Row(..challenge.to_stored(used), status: unused_row.status)
+      |> should.equal(unused_row)
+      #(used, unused)
+    })
+  // The right answer cannot tell them apart either, once guesses ran out.
+  use now <- list.each(case before + typos >= limit {
+    True -> [1009, 1010]
+    False -> [1010]
+  })
+  use command <- list.each(["first", "other"])
+  let reply = ask(used, command, answer, now).1
+  reply |> should.be_error
+  reply |> should.equal(ask(unused, command, answer, now).1)
 }
 
 pub fn revoke_withdraws_the_challenge_test() {
@@ -289,6 +359,8 @@ pub fn the_service_and_the_pure_core_agree_test() {
       #(1003, email, "right"),
       #(1004, email, "right"),
       #(1005, email, "000000"),
+      #(1006, email, "right"),
+      #(1010, email, "000000"),
       #(1010, email, "right"),
     ],
     // Lockout.
@@ -450,7 +522,9 @@ pub fn the_stored_form_round_trips_test() {
   let #(spent, _) = verify(once, "first", answer, 1005)
   let #(withdrawn, _) = challenge.revoke(config(), issued(), now: 1001)
   let #(exhausted, _) = verify(once, "b", "000000", 1002)
-  list.each([issued(), once, spent, withdrawn, exhausted], fn(original) {
+  let #(guessed, _) = verify(spent, "b", "000000", 1006)
+  let originals = [issued(), once, spent, withdrawn, exhausted, guessed]
+  list.each(originals, fn(original) {
     let stored = challenge.to_stored(original)
     let assert Ok(restored) = challenge.from_stored(config(), stored)
     challenge.to_stored(restored) |> should.equal(stored)
@@ -552,15 +626,6 @@ pub fn a_malformed_stored_form_is_refused_test() {
     ),
     #(
       store.Row(..once, status: store.Spent("a", 1005)),
-      challenge.InconsistentStatus,
-    ),
-    #(
-      store.Row(
-        ..once,
-        attempts: 0,
-        failed_commands: ["a", "b"],
-        status: store.Spent("winner", 1005),
-      ),
       challenge.InconsistentStatus,
     ),
   ]

@@ -470,6 +470,25 @@ pub fn a_mistyped_code_in_an_outage_does_not_refuse_the_next_one_test() {
   stop(runtime)
 }
 
+/// After a lost reply the evidence can be asked for again, so the limit must
+/// hold for a used challenge too. The memory store saves each count.
+pub fn guesses_at_a_used_challenge_are_limited_test() {
+  let assert Ok(runtime) = start(1)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
+  let right = auth.attempt(service, issued.id, email, issued.answer)
+  let assert Ok(_) = auth.verify(service, right)
+  parallel(24, fn() {
+    auth.verify(service, auth.attempt(service, issued.id, email, "wrong"))
+  })
+  |> list.count(fn(reply) { reply == Error(auth.Refused(store.WrongAnswer)) })
+  |> should.equal(5)
+  auth.verify(service, right)
+  |> should.equal(Error(auth.Refused(store.Exhausted)))
+  stop(runtime)
+}
+
 pub fn wrong_attempt_receipt_survives_later_consumption_test() {
   let assert Ok(runtime) = start(10)
   let backing = runtime.store
@@ -804,7 +823,7 @@ fn verify_command(command: String, verifier: String) -> store.Verify {
 /// row answers a wrong verifier as a wrong answer and records nothing.
 pub fn settled_challenge_hides_its_state_from_a_wrong_answer_test() {
   let rows = [
-    #(settled_row(store.Spent("first", 1001), 1010), 1009),
+    #(settled_row(store.Withdrawn, 1010), 1009),
     #(settled_row(store.Spent("first", 1001), 1010), 1500),
     #(settled_row(store.Spent("first", 1001), 1010), 2000),
     #(settled_row(store.TimedOut, 1010), 1500),

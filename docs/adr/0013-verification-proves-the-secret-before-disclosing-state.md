@@ -5,9 +5,11 @@
 Status: accepted
 Date: 2026-11-29
 
-[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes the rule below
-that a consumed challenge returns its receipt until retention ends, and what the
-right answer to it hears after expiry.
+[ADR 0017](0017-a-store-answers-or-gives-no-answer.md) supersedes two rules
+below for a consumed challenge: that it returns its receipt until retention
+ends, and that a wrong answer to it records nothing. What a wrong answer
+discloses stays as decided here, with one gain: it no longer tells a consumed
+challenge from an unused one.
 
 ## Decision
 
