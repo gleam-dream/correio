@@ -10,7 +10,6 @@ import gleam/bit_array
 import gleam/erlang/process
 import gleam/json
 import gleam/list
-import gleam/option.{None}
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
 import gleam/time/timestamp
@@ -113,7 +112,7 @@ fn issue_verify(service: passwordless.Service(String)) -> String {
           issued.id,
           "reader@example.test",
           issued.answer,
-          None,
+          challenge.random_token(),
         )
       {
         Ok(_) -> "accepted"
@@ -140,7 +139,7 @@ fn contention(
         issued.id,
         "reader@example.test",
         issued.answer,
-        None,
+        challenge.random_token(),
       )
     {
       Ok(_) -> "accepted"

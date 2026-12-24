@@ -6,7 +6,6 @@ import correio/passwordless
 import correio_postgres
 import gleam/erlang/process
 import gleam/int
-import gleam/option.{None}
 import gleam/result
 import pog
 
@@ -54,7 +53,7 @@ pub fn run(database_url: String) -> Nil {
       issued.id,
       "alice@example.com",
       issued.answer,
-      None,
+      challenge.random_token(),
     )
   assert challenge.subject(evidence) == AccountId(42)
 
