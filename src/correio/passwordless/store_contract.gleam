@@ -6,15 +6,15 @@
 //// assert store_contract.answers_without_storage(my_stopped_store, a_subject) == []
 //// ```
 ////
-//// It writes challenges with new identifiers and needs room for thirteen. It
+//// It writes challenges with new identifiers and needs room for sixteen. It
 //// takes about a second, because one rule holds after a challenge expires. Give
 //// a store that uses a connection pool several connections: a pool of one puts
 //// the commands in sequence and hides a missing lock.
 ////
 //// It cannot see three rules: that the store samples its time after it
 //// acquires serialization, that a save which fails is reported when the read
-//// before it worked, and which rows a full store drops. Test those with the
-//// storage itself.
+//// before it worked, and that every row is kept until it expires, also in a full
+//// store. Test those with the storage itself.
 
 import correio/challenge
 import correio/passwordless/store.{type Store}
@@ -27,23 +27,25 @@ pub type Rule {
   /// answers, so the next command sees it.
   SavesBeforeItAnswers
   /// Of many right and wrong answers at once on one challenge, one consumes
-  /// it, and it stays consumed.
+  /// it, and it stays consumed. Of many right answers and withdrawals at once,
+  /// either one answer consumes it or it is withdrawn.
   SerializesCommands
   /// Of many wrong answers at once on one challenge, only as many are judged as
   /// the challenge allows, also when it was used before: a used challenge can
   /// return its evidence again. This limit is what protects a short code.
   LimitsGuessesAtOnce
-  /// An unused challenge is refused, and cannot be withdrawn, once `now` has
-  /// reached its expiry: `now`, `verify` and `revoke` read one clock, in
-  /// milliseconds.
+  /// A challenge, used or not, is refused, and cannot be withdrawn, once `now`
+  /// has reached its expiry: `now`, `verify` and `revoke` read one clock, in
+  /// milliseconds. The store saves that it expired, or no longer has it.
   RefusesAfterExpiry
   /// An `issue` with a stored identifier answers a fault and changes nothing,
-  /// also when the challenge is unused.
+  /// also when the challenge is unused or withdrawn.
   NeverReplacesAnIdentifier
   /// A repeated command gets its first answer until the challenge expires, and
   /// a repeated wrong one uses no other guess.
   KeepsCommandIdentities
-  /// A receipt holds the row of the challenge that the command names.
+  /// A receipt holds the row of the challenge that the command names, and the
+  /// time at which it was consumed.
   ReturnsTheRightReceipt
 }
 
@@ -63,10 +65,12 @@ const answer = "right"
 /// The rules that `store` broke, or did not show because it answered a fault.
 pub fn broken_rules(store: Store(a), subject: a) -> List(Rule) {
   // Issued first, so that they expire while the other rules are checked.
-  let unused = {
-    use one <- result.try(issued(store, rules(1000), subject))
-    use other <- result.map(issued(store, rules(1000), subject))
-    #(one, other)
+  let expiring = {
+    use used <- result.try(issued(store, rules(1000), subject))
+    use _ <- result.try(store.verify(asking(rules(1000), used, answer)))
+    use unused <- result.try(issued(store, rules(1000), subject))
+    use unasked <- result.map(issued(store, rules(1000), subject))
+    #(used, unused, unasked)
   }
   [
     #(SavesBeforeItAnswers, saves_before_it_answers),
@@ -76,7 +80,7 @@ pub fn broken_rules(store: Store(a), subject: a) -> List(Rule) {
     #(KeepsCommandIdentities, keeps_command_identities),
     #(ReturnsTheRightReceipt, returns_the_right_receipt),
     #(RefusesAfterExpiry, fn(store, _) {
-      result.try(unused, refuses_after_expiry(store, _))
+      result.try(expiring, refuses_after_expiry(store, _))
     }),
   ]
   |> list.filter_map(fn(rule) {
@@ -152,8 +156,23 @@ fn serializes_commands(
   let answers =
     list.interleave([list.repeat("wrong", 12), list.repeat(answer, 12)])
   use replies <- result.try(ask_at_once(store, rules, issue, answers))
-  use after <- result.map(store.verify(asking(rules, issue, answer)))
-  list.count(replies, result.is_ok) == 1
+  use after <- result.try(store.verify(asking(rules, issue, answer)))
+  use issue <- result.try(issued(store, rules, subject))
+  let revoke = fn() {
+    store.revoke(challenge.revoke_command(rules, issue.id))
+    |> result.map(fn(reply) { #(Revoke, result.is_ok(reply)) })
+  }
+  let verify = fn() {
+    store.verify(asking(rules, issue, answer))
+    |> result.map(fn(reply) { #(Verify, result.is_ok(reply)) })
+  }
+  // Alternating, so that both kinds are among the first to get a connection.
+  use won <- result.map(
+    at_once(list.interleave([list.repeat(revoke, 12), list.repeat(verify, 12)])),
+  )
+  let won = list.filter(won, fn(reply) { reply.1 })
+  { won == [#(Verify, True)] || won == list.repeat(#(Revoke, True), 12) }
+  && list.count(replies, result.is_ok) == 1
   && count(replies, store.Consumed) == 11
   && count(replies, store.WrongAnswer) == 12
   && after == Error(store.Consumed)
@@ -187,21 +206,28 @@ fn count(
   list.count(replies, fn(reply) { reply == Error(refusal) })
 }
 
-/// The replies to one command for each answer, sent together by as many
-/// processes.
+/// The replies to one command for each answer, sent together.
 fn ask_at_once(
   store: Store(a),
   rules: challenge.Config,
   issue: store.Issue(a),
   answers: List(String),
 ) -> Result(List(Result(store.Receipt(a), store.Refusal)), store.Fault) {
-  let replies = process.new_subject()
-  list.each(answers, fn(answer) {
-    process.spawn(fn() {
-      process.send(replies, store.verify(asking(rules, issue, answer)))
-    })
+  list.map(answers, fn(answer) {
+    fn() { store.verify(asking(rules, issue, answer)) }
   })
-  list.try_map(answers, fn(_) {
+  |> at_once
+}
+
+/// The replies to commands that as many processes send together.
+fn at_once(
+  commands: List(fn() -> Result(reply, store.Fault)),
+) -> Result(List(reply), store.Fault) {
+  let replies = process.new_subject()
+  list.each(commands, fn(command) {
+    process.spawn(fn() { process.send(replies, command()) })
+  })
+  list.try_map(commands, fn(_) {
     process.receive(replies, 10_000)
     |> result.unwrap(Error(store.Unavailable))
   })
@@ -209,16 +235,29 @@ fn ask_at_once(
 
 fn refuses_after_expiry(
   store: Store(a),
-  unused: #(store.Issue(a), store.Issue(a)),
+  expiring: #(store.Issue(a), store.Issue(a), store.Issue(a)),
 ) -> Result(Bool, store.Fault) {
-  let #(one, other) = unused
+  let #(used, unused, unasked) = expiring
   let rules = rules(1000)
-  use _ <- result.try(wait_until(store, other.expires_at, 120))
-  use asked <- result.try(store.verify(asking(rules, one, answer)))
-  use revoked <- result.map(
-    store.revoke(challenge.revoke_command(rules, other.id)),
+  use _ <- result.try(wait_until(store, unasked.expires_at, 120))
+  use asked <- result.try(
+    list.try_map([used, unused], fn(issue) {
+      store.verify(asking(rules, issue, answer))
+    }),
   )
-  asked == Error(store.Expired) && revoked == Error(store.AlreadyExpired)
+  use revoked <- result.map(
+    list.try_map([used, unasked], fn(issue) {
+      store.revoke(challenge.revoke_command(rules, issue.id))
+    }),
+  )
+  // A store may drop a row once it has expired.
+  list.all(asked, fn(reply) {
+    reply == Error(store.Expired) || reply == Error(store.Missing)
+  })
+  && list.all(revoked, fn(reply) {
+    reply == Error(store.AlreadyExpired)
+    || reply == Error(store.NoSuchChallenge)
+  })
 }
 
 /// Waits for the store's own time, and at most as long as a challenge lasts: a
@@ -252,8 +291,16 @@ fn never_replaces_an_identifier(
   let guessed_again = store.issue(guessed)
   // Two guesses are allowed, so this one is the last when the first counts.
   use _ <- result.try(store.verify(asking(rules, guessed, "wrong")))
-  use after_guesses <- result.map(store.verify(asking(rules, guessed, answer)))
-  result.is_error(used_again)
+  use after_guesses <- result.try(store.verify(asking(rules, guessed, answer)))
+  use withdrawn <- result.try(issued(store, rules, subject))
+  use _ <- result.try(
+    store.revoke(challenge.revoke_command(rules, withdrawn.id)),
+  )
+  let withdrawn_again = store.issue(withdrawn)
+  use after_revoke <- result.map(store.verify(asking(rules, withdrawn, answer)))
+  result.is_error(withdrawn_again)
+  && after_revoke == Error(store.Revoked)
+  && result.is_error(used_again)
   && after_use == Error(store.Consumed)
   && result.is_error(guessed_again)
   && after_guesses == Error(store.Exhausted)
@@ -263,12 +310,13 @@ fn keeps_command_identities(
   store: Store(a),
   subject: a,
 ) -> Result(Bool, store.Fault) {
-  let rules = rules(60_000)
+  let rules = rules_with(60_000, 3)
   use issue <- result.try(issued(store, rules, subject))
   let wrong = asking(rules, issue, "wrong")
   let right = asking(rules, issue, answer)
   use wrong_first <- result.try(store.verify(wrong))
-  // Two guesses are allowed, so a repeat that cost one would exhaust them.
+  use _ <- result.try(store.verify(asking(rules, issue, "wrong")))
+  // Three guesses are allowed, so a repeat that cost one would exhaust them.
   use wrong_again <- result.try(store.verify(wrong))
   use first <- result.try(store.verify(right))
   use again <- result.try(store.verify(right))
@@ -288,12 +336,16 @@ fn returns_the_right_receipt(
   let rules = rules(60_000)
   use one <- result.try(issued(store, rules, subject))
   use other <- result.try(issued(store, rules, subject))
+  use before <- result.try(store.now())
   use first <- result.try(store.verify(asking(rules, one, answer)))
-  use second <- result.map(store.verify(asking(rules, other, answer)))
+  use second <- result.try(store.verify(asking(rules, other, answer)))
+  use after <- result.map(store.now())
   let names = fn(reply, issue) {
     case reply {
-      Ok(store.Receipt(row:, ..)) ->
-        store.Row(
+      Ok(store.Receipt(row:, authenticated_at:)) ->
+        before <= authenticated_at
+        && authenticated_at <= after
+        && store.Row(
           ..row,
           attempts: row.attempts + list.length(row.failed_commands),
           status: store.Active,
