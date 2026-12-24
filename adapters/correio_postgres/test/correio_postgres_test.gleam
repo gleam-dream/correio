@@ -37,7 +37,10 @@ fn connect() -> Pool {
 /// try. A test that needs a database gets a pool whose connection is open, so
 /// its time limits measure the store and not the connection.
 fn connect_to(url: String) -> Pool {
-  let pool = start_pool(url)
+  connected(start_pool(url, 1))
+}
+
+fn connected(pool: Pool) -> Pool {
   wait_for_connection(pool.data, 100) |> should.be_true
   pool
 }
@@ -53,10 +56,10 @@ fn wait_for_connection(db: pog.Connection, remaining: Int) -> Bool {
   }
 }
 
-fn start_pool(url: String) -> Pool {
+fn start_pool(url: String, connections: Int) -> Pool {
   let name = process.new_name("correio_pg_test")
   let assert Ok(config) = pog.url_config(name, url)
-  let assert Ok(started) = config |> pog.pool_size(1) |> pog.start
+  let assert Ok(started) = config |> pog.pool_size(connections) |> pog.start
   Pool(started.pid, started.data, name)
 }
 
@@ -568,7 +571,7 @@ const absent = "0000000000000000000000000000000000000000000"
 
 fn unreachable() -> Pool {
   // Nothing listens on port 1, so the pool never holds a connection.
-  start_pool("postgres://app@127.0.0.1:1/app")
+  start_pool("postgres://app@127.0.0.1:1/app", 1)
 }
 
 fn unmigrated() -> Pool {
@@ -672,7 +675,8 @@ pub fn a_subject_the_codec_changes_is_not_stored_test() {
 }
 
 pub fn the_store_keeps_every_rule_test() {
-  let db = connect()
+  // One connection would put the commands in sequence without the row lock.
+  let db = connected(start_pool(database_url(), 8))
   postgres.migrate(db.data) |> should.equal(Ok(Nil))
   store_contract.broken_rules(postgres.new(db.name, codec()), Account(7))
   |> should.equal([])

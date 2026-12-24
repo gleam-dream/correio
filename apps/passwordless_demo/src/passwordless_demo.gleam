@@ -541,6 +541,8 @@ fn confirm_page(
   }
 }
 
+/// Each visit starts a new pending state. A reload therefore drops an attempt
+/// without an answer, and a code that it consumed is refused.
 fn code_page(
   state: State,
   request: Request(String),
