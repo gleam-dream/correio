@@ -39,8 +39,10 @@ answer to it records nothing.
   on it answers and changes as an unused one: the right answer is refused as
   `Expired`, and a full memory store may discard it.
 - Until it expires, a used challenge counts wrong answers together with those
-  given before it was used. Once none is left, every answer is refused as
-  `Exhausted`, also the one that consumed it.
+  given before it was used. Once none is left, every command is refused as
+  `Exhausted`, also the one that consumed it. The exception is a wrong answer
+  that the same browser repeats: it is the same command, so it gets
+  `WrongAnswer` again.
 
 ## Rationale
 
@@ -102,7 +104,9 @@ answer to it records nothing.
 - The right answer from the same browser returns the evidence each time, until the
   challenge expires, also when no reply was lost. The application starts one
   session for each `challenge.verification_id`, and records that identity until
-  then.
+  then, also after the session ended. When a recorded identity comes back after
+  its session ended, the application refuses it, and the person requests a new
+  code.
 - After expiry nobody learns that a challenge was used, also not with the right
   answer. The first right answer after expiry replaces the stored consumption
   with the status of an expired challenge.
@@ -130,7 +134,9 @@ answer to it records nothing.
   searches the saved row for the browser value and for the answers.
 - `apps/passwordless_demo/test` posts from a second browser while the first
   browser's code has no answer. The second browser is refused, and the first one
-  signs in by typing the code again.
+  signs in by typing the code again. Two tests give a planted cookie and a
+  signed-in browser no session without the code, and one sends the code again
+  after its session ended.
 - No test shows that another application uses a random value for each browser,
   keeps it stable, or starts one session for each verification.
 

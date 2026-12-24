@@ -225,9 +225,10 @@ pub fn issue_command(
 /// compared in constant time before the state is examined: a wrong answer to
 /// a revoked or expired challenge is refused as `WrongAnswer` and changes
 /// nothing. Until a challenge expires, consumed or not, a wrong answer spends
-/// one attempt, and every answer is refused as `Exhausted` once none is left. A
-/// right answer consumes an active challenge, and a retry of the consuming
-/// command returns the original receipt.
+/// one attempt. Once none is left, every new command is refused as `Exhausted`,
+/// also with the right answer. A command that was refused as `WrongAnswer` gets
+/// that refusal again and spends nothing. A right answer consumes an active
+/// challenge, and a retry of the consuming command returns the original receipt.
 ///
 /// Store the returned challenge atomically with acting on the result.
 pub fn verify(
@@ -418,20 +419,16 @@ pub fn browser_command(
   browser: String,
 ) -> Result(store.Verify, store.Refusal) {
   let size = bit_array.byte_size(bit_array.from_string(browser))
-  use <- bool.guard(size < 22, Error(store.Malformed))
-  // Passed as the command first, so its other bounds are checked there.
-  use asked <- result.map(verify_command(
-    config,
-    id,
-    browser,
-    destination,
-    answer,
-  ))
+  use <- bool.guard(
+    size < 22 || !valid_binding(browser),
+    Error(store.Malformed),
+  )
   // The PostgreSQL table holds identities of 43 characters, here 172 bits.
   let command =
-    config.sign(["correio-command-v1", browser, asked.verifier])
+    ["correio-command-v1", browser, verifier(config, id, destination, answer)]
+    |> config.sign
     |> string.slice(0, 43)
-  store.Verify(..asked, command:)
+  verify_command(config, id, command, destination, answer)
 }
 
 /// The store command that revokes challenge `id`.

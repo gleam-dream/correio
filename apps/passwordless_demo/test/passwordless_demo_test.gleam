@@ -209,12 +209,16 @@ fn statuses(fixture: Fixture, id: String) -> List(String) {
   rows.rows
 }
 
-/// Requests an emailed code and returns its challenge, code, and page target.
-fn code(app: demo.Demo) -> #(String, String, String) {
-  post(app, "/issue", "", "email=alice@example.com&mode=code").status
-  |> should.equal(202)
+/// Requests an emailed code and returns the requesting browser's cookie, the
+/// challenge, the code, and the page target.
+fn code(app: demo.Demo) -> #(String, String, String, String) {
+  let assert Ok(before) = capture.messages(demo.mail_capture(app))
+  let issued = post(app, "/issue", "", "email=alice@example.com&mode=code")
+  await_mails(app, list.length(before) + 1)
+  issued.status |> should.equal(202)
   let assert [id_line, code_line, url] = string.split(last_mail(app), "\n")
   #(
+    set_cookie(issued),
     string.replace(id_line, "Challenge: ", ""),
     string.replace(code_line, "Code: ", ""),
     string.replace(url, demo.origin(app), ""),
@@ -394,7 +398,7 @@ pub fn http_uncertain_delivery_keeps_the_pending_flow_test() {
 @external(erlang, "correio_demo_test_ffi", "now_ms")
 fn now_ms() -> Int
 
-pub fn http_session_publication_recovers_without_second_verification_test() {
+pub fn http_session_publication_recovers_for_the_same_browser_test() {
   let fixture = start()
   let app = fixture.demo
   let #(browser, target) = link(app)
@@ -415,7 +419,7 @@ pub fn http_session_publication_recovers_without_second_verification_test() {
 pub fn http_cross_device_code_and_changed_account_policy_test() {
   let fixture = start()
   let app = fixture.demo
-  let #(id, answer, target) = code(app)
+  let #(_, id, answer, target) = code(app)
   let page = get(app, target, "")
   page.status |> should.equal(200)
   post(
@@ -461,7 +465,7 @@ fn request(
 pub fn http_code_identifier_cannot_copy_verified_browser_authority_test() {
   let fixture = start()
   let app = fixture.demo
-  let #(_, answer, target) = code(app)
+  let #(_, _, answer, target) = code(app)
   let first = get(app, target, "")
   // Exercise the dangerous state: consumption succeeded but publication failed.
   demo.fail_next_publication(app) |> should.equal(Ok(Nil))
@@ -482,8 +486,9 @@ pub fn http_code_identifier_cannot_copy_verified_browser_authority_test() {
   ).status
   |> should.equal(403)
   get(app, "/session", set_cookie(attacker)).status |> should.equal(401)
-  post(app, "/confirm", set_cookie(first), "csrf=" <> csrf(first)).status
-  |> should.equal(200)
+  // The retry sends the code again: the cookie alone is no proof.
+  enter(app, first, set_cookie(first), "").status |> should.equal(403)
+  enter(app, first, set_cookie(first), answer).status |> should.equal(200)
   // Publication does not turn the public challenge identifier into authority.
   let second_attacker = get(app, target, "")
   post(
@@ -520,15 +525,8 @@ pub fn http_unanswered_verification_is_asked_again_for_the_same_browser_test() {
 pub fn http_unanswered_code_is_typed_again_only_by_the_same_browser_test() {
   let fixture = start_losing_first_verify()
   let app = fixture.demo
-  let #(_, answer, target) = code(app)
-  let enter = fn(page, typed) {
-    post(
-      app,
-      "/confirm",
-      set_cookie(page),
-      "csrf=" <> csrf(page) <> "&answer=" <> typed,
-    )
-  }
+  let #(_, _, answer, target) = code(app)
+  let enter = fn(page, typed) { enter(app, page, set_cookie(page), typed) }
   let first = get(app, target, "")
   enter(first, answer).status |> should.equal(503)
   let second = get(app, target, "")
@@ -542,6 +540,74 @@ pub fn http_unanswered_code_is_typed_again_only_by_the_same_browser_test() {
   let reopened = get(app, target, set_cookie(first))
   enter(reopened, answer).status |> should.equal(200)
   enter(first, answer).status |> should.equal(200)
+  stop(fixture)
+}
+
+/// Posts a typed code from the form of `page`.
+fn enter(
+  app: demo.Demo,
+  page: Response(String),
+  cookie: String,
+  typed: String,
+) -> Response(String) {
+  let body = "csrf=" <> csrf(page) <> "&answer=" <> typed
+  post(app, "/confirm", cookie, body)
+}
+
+/// A browser that signed in has no authority left without the code.
+pub fn http_a_signed_in_browser_still_needs_the_code_test() {
+  let fixture = start()
+  let app = fixture.demo
+  let #(_, _, answer, target) = code(app)
+  let page = get(app, target, "")
+  let browser = set_cookie(page)
+  enter(app, page, browser, answer).status |> should.equal(200)
+  let reopened = get(app, target, browser)
+  let refused = enter(app, reopened, browser, "wrong")
+  refused.status |> should.equal(403)
+  header(refused, "set-cookie") |> should.equal("")
+  stop(fixture)
+}
+
+/// An attacker plants their own cookie in another browser, whose person types
+/// the right code. The cookie alone gives the attacker no session.
+pub fn http_a_planted_cookie_gives_no_session_without_the_code_test() {
+  let fixture = start()
+  let app = fixture.demo
+  let #(planted, _, answer, target) = code(app)
+  let page = get(app, target, planted)
+  enter(app, page, set_cookie(page), answer).status |> should.equal(200)
+  let attacker = get(app, "/confirm", planted)
+  list.each(["", "wrong"], fn(typed) {
+    let refused = enter(app, attacker, planted, typed)
+    refused.status |> should.equal(403)
+    header(refused, "set-cookie") |> should.equal("")
+  })
+  stop(fixture)
+}
+
+/// The right code from the same browser returns its evidence until the
+/// challenge expires, so the ended session must stay ended.
+pub fn http_an_ended_session_is_not_started_again_test() {
+  let fixture = start()
+  let app = fixture.demo
+  let sign_in = fn(session) {
+    let #(_, _, answer, target) = code(app)
+    let page = get(app, target, "")
+    let cookies = set_cookie(page) <> "; " <> session
+    let signed_in = enter(app, page, cookies, answer)
+    signed_in.status |> should.equal(200)
+    #(set_cookie(signed_in), fn() { enter(app, page, cookies, answer) })
+  }
+  let #(first, again) = sign_in("")
+  set_cookie(again()) |> should.equal(first)
+  let #(second, _) = sign_in(first)
+  get(app, "/session", first).status |> should.equal(401)
+  let refused = again()
+  refused.status |> should.equal(403)
+  header(refused, "set-cookie") |> should.equal("")
+  get(app, "/session", first).status |> should.equal(401)
+  get(app, "/session", second).status |> should.equal(200)
   stop(fixture)
 }
 
@@ -664,7 +730,7 @@ fn browser_run(
 pub fn http_wrong_code_without_an_answer_does_not_refuse_the_next_code_test() {
   let fixture = start_losing_first_verify()
   let app = fixture.demo
-  let #(_, answer, target) = code(app)
+  let #(_, _, answer, target) = code(app)
   let page = get(app, target, "")
   let cookie = set_cookie(page)
   let csrf = "csrf=" <> csrf(page)
