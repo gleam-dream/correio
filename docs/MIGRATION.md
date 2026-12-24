@@ -31,7 +31,7 @@ let assert Ok(removed) = store.cleanup(100)
 let assert Ok(removed) = correio_postgres.cleanup(pool, 5000)
 ```
 
-Drop the loop around the old call. `timeout_ms` bounds each statement, which removes at most 1000 rows. When a statement gives no answer, the result is `CleanupStopped(removed, fault)`: `removed` counts the statements before it, and the last one may have removed up to 1000 more. A custom store drops the `cleanup` field.
+Drop the loop around the old call. `timeout_ms` bounds each statement, which removes at most 1000 rows. When a statement gives no answer, the result is `CleanupStopped(removed, fault)`: `removed` is the number of rows that the statements before it removed, and the last one may have removed up to 1000 more. A custom store drops the `cleanup` field.
 
 ## 2. An SMTP configuration carries its transport in its type
 
