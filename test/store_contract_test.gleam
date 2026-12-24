@@ -11,7 +11,7 @@ import gleam/result
 pub fn the_memory_store_keeps_every_rule_test() {
   let name = process.new_name("contract")
   assert contract.answers_without_storage(memory.store(name), "7") == []
-  let assert Ok(config) = memory.new(name, 12)
+  let assert Ok(config) = memory.new(name, 13)
   let assert Ok(_) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(memory.supervised(config))
@@ -32,6 +32,7 @@ type Flaw {
   JudgesInSeconds
   JudgesWithoutTime
   RevokesInSeconds
+  SavesOnlyUntilUsed
 }
 
 pub fn the_check_finds_each_broken_rule_test() {
@@ -52,6 +53,7 @@ pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
     #(OverwritesUnlessUsed, contract.NeverReplacesAnIdentifier),
     #(RestoresTheStatus, contract.SerializesCommands),
     #(LosesGuesses, contract.LimitsGuessesAtOnce),
+    #(SavesOnlyUntilUsed, contract.LimitsGuessesAtOnce),
     #(JudgesInSeconds, contract.RefusesAfterExpiry),
     #(JudgesWithoutTime, contract.RefusesAfterExpiry),
     #(RevokesInSeconds, contract.RefusesAfterExpiry),
@@ -184,8 +186,13 @@ fn custom(flaw: Flaw) -> store.Store(String) {
           run(fn(rows) {
             let assert Ok(row) = dict.get(rows, command.id)
             let #(next, reply) = judge(command, row)
+            let used = case row.status {
+              store.Spent(_, _) -> True
+              _ -> False
+            }
             case flaw {
               AnswersBeforeSaving -> #(rows, Ok(reply))
+              SavesOnlyUntilUsed if used -> #(rows, Ok(reply))
               _ -> #(dict.insert(rows, command.id, next), Ok(reply))
             }
           })

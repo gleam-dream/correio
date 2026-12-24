@@ -11,6 +11,8 @@
 import correio/challenge
 import correio/passwordless/store
 import gleam/bool
+import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 
 /// A challenge configuration over the store that holds its challenges.
@@ -39,27 +41,18 @@ pub type Issued {
   )
 }
 
-/// One submission by a person. Asking `verify` again with the same attempt is
-/// the same question, and gets the same answer while the challenge is retained:
-/// **a successful attempt returns the evidence again each time.** Make one
-/// attempt for each submission, in the request that judges it. Give a session
-/// the identity `challenge.verification_id`, so that evidence asked for twice
-/// starts one session. Record that identity until retention ends, one day after
-/// expiry by default, because the evidence can be asked for until then, also
-/// after the session ended.
+/// The answers that `verify` asked the store about and got no answer for. Pass
+/// it to the next `verify`, which then recognises an answer typed again and asks
+/// the same question instead of a new one. It gives no evidence by itself: only
+/// a person who types the right answer gets it.
 ///
-/// **An attempt is a credential.** Once it consumed the challenge, whoever asks
-/// it gets the evidence, whatever they typed. Keep it only where the browser
-/// that submitted it can reach it, such as behind that browser's random cookie,
-/// and never by challenge identifier or address.
-///
-/// An attempt does not hold the answer, only its keyed verifier, so printing one
-/// cannot reveal a login code. It never holds the service or its key. It does
-/// hold the destination.
-pub opaque type Attempt {
-  /// Malformed input keeps its refusal here, because the verifier would hide it
-  /// and the store would then count a wrong answer.
-  Attempt(command: Result(store.Verify, store.Refusal))
+/// It holds keyed verifiers, never an answer or the key, so printing one cannot
+/// reveal a login code.
+pub opaque type Unanswered {
+  /// The keyed verifier of each answer with the identity of its command, the
+  /// last one asked first. The verifier covers the challenge, destination, scope
+  /// and purpose, so no other question matches it.
+  Unanswered(commands: List(#(String, String)))
 }
 
 pub type IssueError {
@@ -74,11 +67,10 @@ pub type IssueError {
 
 pub type VerifyError {
   Refused(store.Refusal)
-  /// The store gave no answer, so the challenge may be consumed. It carries
-  /// the attempt that was asked: after `Unavailable`, verify that one again
-  /// before you judge a new answer. `IncompatibleData` needs an operator, and
-  /// asking again does not help.
-  VerifyUnanswered(Attempt, store.Fault)
+  /// The store gave no answer, so the challenge may be consumed. After
+  /// `Unavailable`, keep the value and pass it when the person answers again.
+  /// `IncompatibleData` needs an operator, and asking again does not help.
+  VerifyUnanswered(Unanswered, store.Fault)
 }
 
 pub type RevokeError {
@@ -122,39 +114,57 @@ pub fn issue(
   }
 }
 
-/// An attempt to answer challenge `id`. Destination must be the current trusted
-/// application-selected value. Exact comparison is intentional; this module
-/// does not normalize email addresses. Impure: each attempt has a new identity.
-/// Verify it with the same service: another scope or purpose refuses it. It
-/// keeps the verifier it was made with, so a service with another key judges it
-/// as this one would.
-pub fn attempt(
+/// Judges `answer` to challenge `id`, by the rules of `challenge.verify`.
+/// Destination must be the current trusted application-selected value. Exact
+/// comparison is intentional; this module does not normalize email addresses.
+///
+/// `unanswered` is the value of the last `VerifyUnanswered` for this sign-in.
+/// Replace it only when `verify` gives a new one, and keep it after every other
+/// result, `WrongAnswer` too. Keep it with the pending sign-in of the browser:
+/// another browser that types the right answer with it gets this evidence too.
+///
+/// The same answer with the kept value returns the same evidence again until the
+/// challenge expires. Start one session for each `challenge.verification_id`,
+/// and record that identity until then, also after the session ended.
+///
+/// The kept value holds one answer more than the wrong ones the configuration
+/// allows, and drops the one asked longest ago. The right answer is then refused
+/// as `Consumed` when it was used, and the person requests a new code.
+pub fn verify(
   service: Service(a),
   id: String,
   destination: String,
   answer: String,
-) -> Attempt {
-  use <- bool.guard(!valid_id(id), Attempt(Error(store.Malformed)))
-  Attempt(challenge.verify_command(
-    service.config,
-    id,
-    challenge.random_id(),
-    destination,
-    answer,
-  ))
-}
-
-/// Applies `challenge.verify` to the stored challenge under the store's
-/// serialization.
-pub fn verify(
-  service: Service(a),
-  attempt: Attempt,
+  unanswered: Option(Unanswered),
 ) -> Result(challenge.Verified(a), VerifyError) {
-  use command <- result.try(attempt.command |> result.map_error(Refused))
-  case service.store.verify(challenge.bind(service.config, command)) {
+  use <- bool.guard(!valid_id(id), Error(Refused(store.Malformed)))
+  use asked <- result.try(
+    challenge.verify_command(
+      service.config,
+      id,
+      challenge.random_id(),
+      destination,
+      answer,
+    )
+    |> result.map_error(Refused),
+  )
+  let kept = case unanswered {
+    Some(Unanswered(commands)) -> commands
+    None -> []
+  }
+  let command =
+    list.key_find(kept, asked.verifier) |> result.unwrap(asked.command)
+  case service.store.verify(store.Verify(..asked, command:)) {
     Ok(Ok(receipt)) -> Ok(challenge.verified(receipt))
     Ok(Error(refusal)) -> Error(Refused(refusal))
-    Error(fault) -> Error(VerifyUnanswered(attempt, fault))
+    Error(fault) -> {
+      let others = list.filter(kept, fn(kept) { kept.0 != asked.verifier })
+      [#(asked.verifier, command), ..others]
+      |> list.take(challenge.max_attempts(service.config) + 1)
+      |> Unanswered
+      |> VerifyUnanswered(fault)
+      |> Error
+    }
   }
 }
 

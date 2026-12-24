@@ -7,6 +7,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
+import gleam/option.{None}
 import pog
 
 const key = <<"local-oracle-application-key-32-bytes-minimum">>
@@ -62,10 +63,7 @@ fn sequential_case(db: Pool, name: String) -> String {
   case name {
     "reuse" -> {
       let assert Ok(_) =
-        passwordless.verify(
-          original,
-          passwordless.attempt(original, id, "reader@example.test", answer),
-        )
+        passwordless.verify(original, id, "reader@example.test", answer, None)
       Nil
     }
     "expired" -> {
@@ -87,12 +85,7 @@ fn sequential_case(db: Pool, name: String) -> String {
     "wrong_destination" -> "changed@example.test"
     _ -> "reader@example.test"
   }
-  case
-    passwordless.verify(
-      verifier,
-      passwordless.attempt(verifier, id, destination, answer),
-    )
-  {
+  case passwordless.verify(verifier, id, destination, answer, None) {
     Ok(_) -> "accepted"
     Error(passwordless.Refused(_)) -> "rejected"
     Error(_) -> panic as "storage failure is not authentication refusal"
@@ -128,12 +121,10 @@ fn concurrent_case(db: Pool, connections: List(Pool), round: Int) -> json.Json {
           let accepted = case
             passwordless.verify(
               service(connection, "login"),
-              passwordless.attempt(
-                service(connection, "login"),
-                id,
-                "reader@example.test",
-                answer,
-              ),
+              id,
+              "reader@example.test",
+              answer,
+              None,
             )
           {
             Ok(_) -> True
@@ -150,10 +141,7 @@ fn concurrent_case(db: Pool, connections: List(Pool), round: Int) -> json.Json {
     observations |> list.filter(fn(value) { value.1 }) |> list.length
   let assert True = successes == 1
   let assert Error(passwordless.Refused(store.Consumed)) =
-    passwordless.verify(
-      original,
-      passwordless.attempt(original, id, "reader@example.test", answer),
-    )
+    passwordless.verify(original, id, "reader@example.test", answer, None)
   json.object([
     #("round", json.int(round)),
     #("attempts", json.int(24)),

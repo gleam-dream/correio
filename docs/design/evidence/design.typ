@@ -22,7 +22,7 @@
       [AshAuthentication oracle], [Concurrent single-use consumption on separate PostgreSQL connections], [Upstream success does not establish Correio's store correctness],
       [Usage examples], [Ordinary use, typed refusal, and recovery for each documented topic, run offline against scripted peers and a disposable cluster], [Examples contact no live provider and demonstrate rather than qualify a contract],
       [Native transport and database faults], [TLS refusal, ambiguous submission, commit uncertainty, lock expiry, restart, and concurrency], [Scripted local peers do not qualify every remote provider],
-      [Store check], [One consumption, bounded guesses, expiry on one clock, and stored outcomes, run against the memory store, the PostgreSQL store, and any store an application writes], [It cannot see when a store samples its time, a failed save after a successful read, or which rows a full store drops],
+      [Store check], [One consumption, bounded guesses before and after it, expiry on one clock, and stored outcomes, run against the memory store, the PostgreSQL store, and any store an application writes], [It cannot see when a store samples its time, a failed save after a successful read, or which rows a full store drops],
       [Browser check], [Cookie navigation policy through a real Chromium session], [Negative origin, CSRF, and recovery cases run in separate HTTP tests],
       [Benchmarks], [Message preparation, verification, database throughput and latency, and contention], [Recorded host, concurrency, workload, and revision delimit the result],
     ))
