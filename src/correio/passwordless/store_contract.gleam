@@ -7,7 +7,9 @@
 //// ```
 ////
 //// It writes challenges with new identifiers and needs room for twelve. It
-//// takes about a second, because two rules hold after a challenge expires.
+//// takes about a second, because two rules hold after a challenge expires. Give
+//// a store that uses a connection pool several connections: a pool of one puts
+//// the commands in sequence and hides a missing lock.
 ////
 //// It cannot see three rules: that the store samples its time after it
 //// acquires serialization, that a save which fails is reported when the read
