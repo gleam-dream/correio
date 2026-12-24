@@ -162,6 +162,9 @@ pub fn guesses_at_a_used_challenge_are_limited_test() {
   let #(used, _) = verify(once, "first", answer, 1002)
   // One attempt is left, so the consuming command still gets its evidence.
   verify(used, "first", answer, 1003).1 |> refusal |> should.equal(Ok(Nil))
+  // Its identity stays that of the right answer.
+  verify(used, "first", "000000", 1003)
+  |> should.equal(#(used, Error(store.WrongAnswer)))
   let #(guessed, reply) = verify(used, "b", "000001", 1004)
   reply |> refusal |> should.equal(Error(store.WrongAnswer))
   // A repeated command is counted once.
