@@ -126,8 +126,9 @@ pub fn remaining_attempts(row: Row(a)) -> Int {
 /// verifier is compared in constant time before any state is examined.
 ///
 /// A wrong verifier cannot tell a consumed row from an unused one. Until the row
-/// expires, both record it and answer `WrongAnswer`, and both answer `Exhausted`
-/// to everyone once no attempt is left. A consumed row counts because it still
+/// expires, both record it and answer `WrongAnswer`. Once no attempt is left,
+/// both answer `Exhausted` to every command that they have not recorded as
+/// wrong. A recorded one gets `WrongAnswer` again. A consumed row counts because it still
 /// returns its receipt to the command that spent it: without the count, that
 /// receipt could be reached by guessing. A row that is withdrawn, timed out, or
 /// past its expiry gives no receipt. It answers `WrongAnswer` and records
