@@ -186,7 +186,8 @@ An application that reads the length from its settings maps the number itself, a
 - [ ] Call `correio_postgres.cleanup(pool, timeout_ms)` on a schedule, and drop the loop around the old call (section 1).
 - [ ] Give each written `smtp.Config` annotation its transport, and join plaintext and TLS at `delivery.Sender` (section 2).
 - [ ] Make one `passwordless.attempt` for each submitted form, pass it to `verify`, and keep the attempt of a `VerifyUnanswered` (section 3).
-- [ ] Start one session for each `challenge.verification_id` (section 3).
+- [ ] Keep that attempt only where the browser that submitted it can reach it, never by challenge identifier or address (section 3).
+- [ ] Start one session for each `challenge.verification_id`, and record that identity until retention ends (section 3).
 - [ ] Run `store_contract` in the tests of a custom store (section 3).
-- [ ] Read `row.terms` and `store.remaining_attempts(row)` where code reads a stored row (section 4).
+- [ ] Read `row.terms` and `store.remaining_attempts(row)` where code reads a stored row, and write that count where a codec stored `attempts` (section 4).
 - [ ] Replace `EmailCode(6)` with `EmailCode(challenge.SixDigits)`, and likewise for other lengths (section 5).
