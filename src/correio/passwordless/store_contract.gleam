@@ -319,6 +319,9 @@ fn keeps_command_identities(
   // Three guesses are allowed, so a repeat that cost one would exhaust them.
   use wrong_again <- result.try(store.verify(wrong))
   use first <- result.try(store.verify(right))
+  // At a later time, so a repeat that is dated again differs.
+  use now <- result.try(store.now())
+  use _ <- result.try(wait_until(store, now + 1, 10))
   use again <- result.try(store.verify(right))
   use wrong_late <- result.map(store.verify(wrong))
   let refused = Error(store.WrongAnswer)
