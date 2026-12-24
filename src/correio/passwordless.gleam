@@ -102,11 +102,12 @@ pub fn issue(
 ///
 /// `browser` is the random value that the application keeps in the sign-in
 /// cookie of the browser. Make it before the first answer, for example with
-/// `challenge.random_token`, and keep it while the challenge lasts. The same browser with the same answer asks the same
-/// question. It gets its evidence again until the challenge expires, also when
-/// an earlier reply was lost, and a wrong answer typed twice uses one guess. Any
-/// other browser with the right answer to a used challenge is refused as
-/// `Consumed`.
+/// `challenge.random_token`, and keep it while the challenge lasts. The same
+/// browser with the same answer asks the same question. It gets its evidence
+/// again until the challenge expires, also when an earlier reply was lost, and a
+/// wrong answer typed twice uses one guess. Any other browser with the right
+/// answer to a used challenge is refused as `Consumed`. Once the wrong answers
+/// allowed are used up, both are refused as `Exhausted`.
 ///
 /// **Never use one value for several people**, such as a constant or an
 /// application's identifier: one link could then sign in twice, though never

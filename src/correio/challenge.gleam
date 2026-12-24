@@ -189,15 +189,19 @@ pub fn issue(
   answer answer: String,
   now now: Int,
 ) -> Result(Challenge(a), IssueError) {
+  // Checked before signing, so an oversized value is not hashed.
   case
     valid_binding(id),
-    terms(config, id, subject, destination, answer, now),
+    valid_binding(destination),
     answer != "" && valid_answer(answer)
   {
     False, _, _ -> Error(InvalidId)
-    _, Error(Nil), _ -> Error(InvalidDestination)
+    _, False, _ -> Error(InvalidDestination)
     _, _, False -> Error(InvalidAnswer)
-    True, Ok(terms), True -> Ok(Challenge(store.issued(terms)))
+    True, True, True ->
+      terms(config, id, subject, destination, answer, now)
+      |> result.map(fn(terms) { Challenge(store.issued(terms)) })
+      |> result.replace_error(InvalidDestination)
   }
 }
 
@@ -432,8 +436,12 @@ pub fn browser_command(
   browser: String,
 ) -> Result(store.Verify, store.Refusal) {
   let size = bit_array.byte_size(bit_array.from_string(browser))
+  // Checked before signing, so an oversized value is not hashed.
   use <- bool.guard(
-    size < 22 || !valid_binding(browser),
+    size < 22
+      || !valid_binding(browser)
+      || !valid_binding(destination)
+      || !valid_answer(answer),
     Error(store.Malformed),
   )
   // The PostgreSQL table holds identities of 43 characters, here 172 bits.
