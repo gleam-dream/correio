@@ -11,6 +11,10 @@
 //// a store that uses a connection pool several connections: a pool of one puts
 //// the commands in sequence and hides a missing lock.
 ////
+//// Each command must take less than about 200 ms. A slower store can be reported
+//// for `KeepsCommandIdentities` although it keeps that rule, because the
+//// challenge lasts one second and expires during the check.
+////
 //// It cannot see three rules: that the store samples its time after it
 //// acquires serialization, that a save which fails is reported when the read
 //// before it worked, and which rows a full store drops. Test those with the
