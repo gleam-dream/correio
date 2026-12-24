@@ -6,7 +6,7 @@
 //// assert store_contract.answers_without_storage(my_stopped_store, a_subject) == []
 //// ```
 ////
-//// It writes challenges with new identifiers and needs room for twelve. It
+//// It writes challenges with new identifiers and needs room for thirteen. It
 //// takes about a second, because one rule holds after a challenge expires. Give
 //// a store that uses a connection pool several connections: a pool of one puts
 //// the commands in sequence and hides a missing lock.
@@ -30,7 +30,8 @@ pub type Rule {
   /// it, and it stays consumed.
   SerializesCommands
   /// Of many wrong answers at once on one challenge, only as many are judged as
-  /// the challenge allows. This limit is what protects a short code.
+  /// the challenge allows, also when it was used before: a used challenge can
+  /// return its evidence again. This limit is what protects a short code.
   LimitsGuessesAtOnce
   /// An unused challenge is refused, and cannot be withdrawn, once `now` has
   /// reached its expiry: `now`, `verify` and `revoke` read one clock, in
@@ -163,11 +164,20 @@ fn limits_guesses_at_once(
   subject: a,
 ) -> Result(Bool, store.Fault) {
   let rules = rules(60_000)
-  use issue <- result.try(issued(store, rules, subject))
-  let answers = list.repeat("wrong", 24)
-  use replies <- result.map(ask_at_once(store, rules, issue, answers))
-  count(replies, store.WrongAnswer) == issue.attempts
-  && count(replies, store.Exhausted) == 24 - issue.attempts
+  let limited = fn(issue: store.Issue(a)) {
+    let answers = list.repeat("wrong", 24)
+    use replies <- result.map(ask_at_once(store, rules, issue, answers))
+    count(replies, store.WrongAnswer) == issue.attempts
+    && count(replies, store.Exhausted) == 24 - issue.attempts
+  }
+  use unused <- result.try(issued(store, rules, subject))
+  use unused_limited <- result.try(limited(unused))
+  use used <- result.try(issued(store, rules, subject))
+  let right = asking(rules, used, answer)
+  use _ <- result.try(store.verify(right))
+  use used_limited <- result.try(limited(used))
+  use after <- result.map(store.verify(right))
+  unused_limited && used_limited && after == Error(store.Exhausted)
 }
 
 fn count(

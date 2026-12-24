@@ -92,7 +92,7 @@ case passwordless.verify(auth, id, email, typed, pending.unanswered) {
 - **Keep the value with the pending sign-in of the browser**, such as behind that browser's random cookie. A second browser that types the right answer with it gets the evidence of the first one's verification.
 - **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer returns the same evidence until then. A record that goes with the session, for example at sign-out, lets it start another.
 - "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
-- **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every answer is refused as `Exhausted`, and the person requests a new code. A custom store that applies `store.verify_row` needs no change for this.
+- **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every answer is refused as `Exhausted`, and the person requests a new code. A custom store needs no change for this when it saves every row that `store.verify_row` returns, also for a used challenge. `store_contract` finds one that does not.
 - **Evidence ends when the challenge expires**, ten minutes after issue by default. In 0.4 it could be asked for until retention ended. After expiry the right answer to a used challenge is refused as `Expired`, as for an unused one.
 - After an unanswered `issue` or `revoke`, call it again.
 - An answer longer than 128 bytes is refused as `Malformed` and uses no guess, as before.
