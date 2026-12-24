@@ -22,16 +22,15 @@ answer to it records nothing.
   whether the command was written.
 - Each operation has its own refusals. `issue` can be refused only as `Full`,
   and `revoke` only with a `RevokeRefusal`.
-- `verify` takes the typed answer and the opaque `Unanswered` value of an earlier
-  call, if there is one. When the store gives no answer, `VerifyUnanswered`
-  carries the value to keep. The caller replaces its kept value only when
-  `verify` gives a new one.
-- The value holds pairs of a keyed verifier and a command identity. An answer
-  whose verifier is in it is asked again under its earlier identity. Any other
-  answer gets a new identity. The verifier covers the challenge, destination,
-  scope and purpose, so no other question matches.
-- The value holds one answer more than the wrong ones the configuration allows,
-  and drops the one asked longest ago.
+- `verify` takes the typed answer and `browser`, the random value that the
+  application keeps in the browser's sign-in cookie. The identity of the store
+  command is derived from both: a keyed hash of `browser` and the keyed verifier
+  of the answer. The verifier covers the challenge, destination, scope and
+  purpose.
+- So the same browser with the same answer to the same challenge asks the same
+  question. Any other browser, answer or challenge asks another one.
+- A `browser` value shorter than 22 bytes, the length of 128 random bits in
+  base64url, is refused as `Malformed`.
 - Malformed input never reaches the store and uses no guess.
 - `issue` and `revoke` have no handle. After no answer the caller calls them
   again.
@@ -53,15 +52,23 @@ answer to it records nothing.
 - Asking again is safe when it is the same request or when a second request
   does no harm. Revoking again is the same request. Issuing again leaves one
   challenge that nobody can answer, because its secret never left the service.
-  Verifying again is a different request: the same link opened twice must be
-  refused. The kept value tells the two apart: it is there only after a request
-  without an answer.
+  Verifying again can be either: a person who heard nothing types the code
+  again, or somebody else opens the same link. The browser tells the two apart.
+- The application already has such a value, because a pending sign-in must belong
+  to one browser. So it has nothing to save when the store gives no answer, and
+  nothing is lost when a second click also gets none.
+- Choosing the command identity freely was rejected, because a constant would
+  let one link sign in twice. The browser value is accepted for three reasons.
+  It names something the application already has, so there is no identity to
+  invent. The answer is always part of the identity, so no value gives evidence
+  without the right answer. A short or empty value is refused.
+- The risk that stays: a long value that several people share still lets one link
+  sign in twice. The library cannot tell such a value from a random one, so the
+  documentation says it at the parameter.
 - The person who types a wrong code during an outage and the right one after it
-  must be judged on the right one. Comparing the answers does that inside the
-  library, so the caller has no order to follow.
-- Within the limit of wrong answers, the kept value has room for each of them and
-  for the right one. So a person who stays within it is never refused because an
-  answer was dropped.
+  must be judged on the right one. Each answer has its own identity, so the
+  caller has no order to follow, and any number of answers can be typed while
+  the store is away.
 - The issue handle needed a replay rule and a store incarnation to keep the
   replay from inserting a used challenge again. Without the handle neither is
   needed. The rule about stored identifiers followed from the replay and is now
@@ -84,18 +91,18 @@ answer to it records nothing.
 - Breaking for every caller of `verify`, for callers that handle unknown
   outcomes, and for custom stores. The migration guide has the steps.
 - A wrong code typed during an outage can use up a guess. The same code typed
-  again with the kept value uses no other one.
-- The kept value gives no evidence by itself. It belongs with the pending sign-in
-  of one browser all the same: a second browser that types the right answer with
-  it gets the evidence of the first one's verification.
-- When more answers than the bound had no reply, the right one can be dropped. It
-  is then refused as `Consumed` if it was used, and the person requests a new
-  code.
+  again in the same browser uses no other one.
+- The application keeps the value stable while the challenge lasts. A person whose
+  reply was lost, and whose browser then has another value, is refused as
+  `Consumed` and requests a new code.
+- The value is a secret of the browser. Whoever has both it and the right answer
+  gets the evidence. The store holds only the keyed hash, which shows neither.
 - A lost issue reply can leave a stored challenge until it expires, or in
   PostgreSQL until cleanup. The application's rate limit bounds how many.
-- The right answer with the kept value returns the evidence each time, until the
-  challenge expires. The application starts one session for each
-  `challenge.verification_id`, and records that identity until then.
+- The right answer from the same browser returns the evidence each time, until the
+  challenge expires, also when no reply was lost. The application starts one
+  session for each `challenge.verification_id`, and records that identity until
+  then.
 - After expiry nobody learns that a challenge was used, also not with the right
   answer. The first right answer after expiry replaces the stored consumption
   with the status of an expired challenge.
@@ -112,29 +119,35 @@ answer to it records nothing.
 ## Verification
 
 - `test/correio_passwordless_test.gleam` loses replies to right and wrong
-  answers, and types right and wrong ones with the kept value and without it. It
-  types more answers than the bound. It searches a printed error, and the whole
-  term, for the answer.
+  answers, takes the store away for more answers than the limit, and then types
+  right and wrong ones from the same browser and from another. It gives short and
+  empty values, and searches the store command for the value and the answer.
 - `test/correio_challenge_test.gleam` gives a used and an unused challenge the
   same guesses, before and after expiry, and compares each reply and each stored
   change.
 - `adapters/correio_postgres/test` does the main cases on PostgreSQL, guesses in
-  sequence and at once, and drops the connection after PostgreSQL committed.
+  sequence and at once, and drops the connection after PostgreSQL committed. It
+  searches the saved row for the browser value and for the answers.
 - `apps/passwordless_demo/test` posts from a second browser while the first
   browser's code has no answer. The second browser is refused, and the first one
   signs in by typing the code again.
-- No test shows that another application keeps the value it got back, keeps it
-  for one browser, or starts one session for each verification.
+- No test shows that another application uses a random value for each browser,
+  keeps it stable, or starts one session for each verification.
 
 ## Alternatives considered
 
 - Keeping "nothing was written" and returning the handle for every fault inside
   recovery. The type would still offer the definite failure to recovery.
-- Letting the caller choose the command identity. A constant would let one link
-  sign in twice.
-- Asking the kept question again whatever was typed. Once it had consumed the
-  challenge, any answer would sign in whoever could reach the kept value.
-- Comparing the answers without counting on a used challenge. The kept value
-  would then allow any number of guesses at the code.
-- Keeping the answer in the value behind a function. Printing would hide it, but
-  `erlang:fun_info` and `term_to_binary` would still give it back.
+- Letting the caller choose the whole command identity. A constant would let one
+  link sign in twice, and the caller would need a rule that gives each answer
+  its own identity.
+- An opaque value that `verify` returns after no answer, and that the caller
+  passes with the next one. It needs no trust in the caller's value. But the
+  application must save it during an outage, when saving is most likely to fail.
+  A double click while the store is away can replace the value that knew the
+  right answer. It also needs a rule for when to replace it and a bound on the
+  answers it holds.
+- Asking the unanswered question again whatever was typed. Once it had consumed
+  the challenge, any answer would sign in.
+- Not counting wrong answers on a used challenge. The browser that used it could
+  then guess the code any number of times.

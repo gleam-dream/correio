@@ -15,7 +15,6 @@ import gleam/http/request as http_request
 import gleam/http/response.{type Response}
 import gleam/int
 import gleam/list
-import gleam/option.{None}
 import gleam/otp/static_supervisor as supervisor
 import gleam/result
 import gleam/string
@@ -282,7 +281,7 @@ pub fn http_link_get_never_consumes_and_post_rotates_session_test() {
     pending_id(target),
     "alice@example.com",
     answer(target),
-    None,
+    challenge.random_token(),
   )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop(fixture)
@@ -339,7 +338,7 @@ pub fn http_issue_reply_does_not_wait_for_a_slow_store_test() {
       pending_id(target),
       "alice@example.com",
       answer(target),
-      None,
+      challenge.random_token(),
     )
   stop(fixture)
 }
@@ -426,7 +425,13 @@ pub fn http_cross_device_code_and_changed_account_policy_test() {
     "csrf=" <> csrf(page) <> "&answer=" <> answer,
   ).status
   |> should.equal(200)
-  auth.verify(fixture.service, id, "alice@example.com", answer, None)
+  auth.verify(
+    fixture.service,
+    id,
+    "alice@example.com",
+    answer,
+    challenge.random_token(),
+  )
   |> should.equal(Error(auth.Refused(store.Consumed)))
   let #(browser, target) = link(app)
   get(app, target, browser).status |> should.equal(303)
@@ -532,7 +537,7 @@ pub fn http_unanswered_code_is_typed_again_only_by_the_same_browser_test() {
     refused.status |> should.equal(403)
     header(refused, "set-cookie") |> should.equal("")
   })
-  // A wrong code does not lose the kept value.
+  // A wrong code does not lose the right one.
   enter(first, "typo").status |> should.equal(403)
   let reopened = get(app, target, set_cookie(first))
   enter(reopened, answer).status |> should.equal(200)
@@ -697,7 +702,7 @@ pub fn optional_mailbox_and_flow_helper_use_the_same_capture_test() {
       pending_id(target),
       "alice@example.com",
       answer(target),
-      None,
+      challenge.random_token(),
     )
   stop(fixture)
 }
