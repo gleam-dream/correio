@@ -863,12 +863,24 @@ pub fn settled_challenge_discloses_its_state_to_the_right_answer_test() {
   let withdrawn = settled_row(store.Withdrawn, 1010)
   store.verify_row(withdrawn, right("first"), 1500)
   |> should.equal(#(withdrawn, Error(store.Revoked)))
+  store.verify_row(withdrawn, right("first"), 2000)
+  |> should.equal(#(
+    store.Row(..withdrawn, status: store.TimedOut),
+    Error(store.Expired),
+  ))
   let lapsed = settled_row(store.Active, 1010)
   store.verify_row(lapsed, right("first"), 1500)
   |> should.equal(#(
     store.Row(..lapsed, status: store.TimedOut),
     Error(store.Expired),
   ))
+}
+
+pub fn a_row_refuses_a_command_of_another_scope_test() {
+  let row = settled_row(store.Active, 1010)
+  let command = verify_command("first", "right-verifier")
+  store.verify_row(row, store.Verify(..command, scope: "other"), 1009)
+  |> should.equal(#(row, Error(store.BindingMismatch)))
 }
 
 pub fn issue_works_again_after_a_lost_reply_test() {
