@@ -26,10 +26,7 @@ pub fn twenty_four_independent_commands_have_one_winner_test() {
   let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
   let replies =
     parallel(24, fn() {
-      auth.verify(
-        service,
-        auth.attempt(service, issued.id, email, issued.answer),
-      )
+      auth.verify(service, issued.id, email, issued.answer, None)
     })
   replies
   |> list.filter(fn(reply) {
@@ -54,12 +51,10 @@ pub fn no_printed_value_shows_the_signing_key_test() {
   let silent =
     store.Store(..runtime.store, verify: fn(_) { Error(store.Unavailable) })
   let service = auth.new(silent, rules)
-  let attempt = auth.attempt(service, absent_id, email, "answer")
   let assert Error(auth.VerifyUnanswered(_, _)) as verify =
-    auth.verify(service, attempt)
+    auth.verify(service, absent_id, email, "answer", None)
   shows_key(rules) |> should.be_false
   shows_key(service) |> should.be_false
-  shows_key(attempt) |> should.be_false
   shows_key(verify) |> should.be_false
   // The search finds a key that is there.
   shows_key(#(key)) |> should.be_true
@@ -135,69 +130,187 @@ fn lose_first(
   }
 }
 
-pub fn unknown_acknowledgement_recovers_original_receipt_after_expiry_test() {
+pub fn unknown_acknowledgement_recovers_original_receipt_until_expiry_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(20, fn() { clock_get(clock) })
-  let backing = runtime.store
-  let unreliable = store.Store(..backing, verify: lose_first(backing.verify))
   let assert Ok(rules) = challenge.new("my-app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 100)
-  let service = auth.new(unreliable, rules)
+  let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let recovery = auth.attempt(service, issued.id, email, issued.answer)
-  let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  clock_set(clock, 1050)
-  let assert Ok(evidence) = auth.verify(service, recovery)
+  let kept = lose(runtime.store, rules, issued.id, issued.answer, None)
+  let ask = fn() { auth.verify(service, issued.id, email, issued.answer, kept) }
+  clock_set(clock, 1009)
+  let assert Ok(evidence) = ask()
   challenge.authenticated_at(evidence) |> should.equal(1000)
-  let assert Ok(again) = auth.verify(service, recovery)
+  let assert Ok(again) = ask()
   challenge.authenticated_at(again) |> should.equal(1000)
+  // Two answers with one identity start one session.
+  challenge.verification_id(again)
+  |> should.equal(challenge.verification_id(evidence))
+  clock_set(clock, 1010)
+  ask() |> should.equal(Error(auth.Refused(store.Expired)))
   stop(runtime)
 }
 
-pub fn wrong_answer_recovery_does_not_spend_twice_test() {
+/// A wrong answer typed again with the kept value is the same question, so it
+/// uses one guess. Without the kept value it is a new guess.
+pub fn a_repeated_wrong_answer_uses_one_guess_test() {
   let assert Ok(runtime) = start(20)
-  let backing = runtime.store
-  let unreliable = store.Store(..backing, verify: lose_first(backing.verify))
   let assert Ok(rules) = challenge.new("my-app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 1000, 2, 100)
-  let service = auth.new(unreliable, rules)
-  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let recovery = auth.attempt(service, issued.id, email, "wrong")
-  let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  auth.verify(service, recovery)
-  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
-  auth.verify(service, recovery)
-  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
-  let assert Ok(_) =
-    auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
+  let service = auth.new(runtime.store, rules)
+  let issue = fn() {
+    let assert Ok(issued) =
+      auth.issue(service, Account(7), email, auth.MagicLink)
+    issued
+  }
+  let wrong = Error(auth.Refused(store.WrongAnswer))
+  let issued = issue()
+  let kept = lose(runtime.store, rules, issued.id, "wrong", None)
+  let kept = lose(runtime.store, rules, issued.id, "wrong", kept)
+  let ask = fn(answer, kept) {
+    auth.verify(service, issued.id, email, answer, kept)
+  }
+  ask("wrong", kept) |> should.equal(wrong)
+  ask("wrong", kept) |> should.equal(wrong)
+  let assert Ok(_) = ask(issued.answer, kept)
+  let issued = issue()
+  let kept = lose(runtime.store, rules, issued.id, "wrong", None)
+  let ask = fn(answer, kept) {
+    auth.verify(service, issued.id, email, answer, kept)
+  }
+  ask("wrong", None) |> should.equal(wrong)
+  ask(issued.answer, kept)
+  |> should.equal(Error(auth.Refused(store.Exhausted)))
   stop(runtime)
 }
 
-pub fn a_recovery_the_store_does_not_answer_keeps_its_handle_test() {
+pub fn a_kept_value_outlives_an_outage_test() {
   let assert Ok(runtime) = start(20)
   let backing = runtime.store
-  let calls = clock_new(0)
-  let unreliable =
-    store.Store(..backing, verify: fn(command) {
-      case increment(calls) {
-        // The first call consumes the challenge, and its reply is lost.
-        1 -> {
-          let _ = backing.verify(command)
-          Error(store.Unavailable)
-        }
-        2 -> Error(store.Unavailable)
-        _ -> backing.verify(command)
-      }
-    })
   let assert Ok(rules) = challenge.new("my-app", "login", key)
-  let service = auth.new(unreliable, rules)
+  let service = auth.new(backing, rules)
   let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let id = issued.id
-  let recovery = auth.attempt(service, id, email, issued.answer)
-  let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  let assert Ok(evidence) = auth.verify(service, recovery)
+  // The first call consumes the challenge, and then the store is away.
+  let kept = lose(backing, rules, issued.id, issued.answer, None)
+  let away = store.Store(..backing, verify: fn(_) { Error(store.Unavailable) })
+  let assert Error(auth.VerifyUnanswered(kept, _)) =
+    auth.verify(auth.new(away, rules), issued.id, email, issued.answer, kept)
+  let assert Ok(evidence) =
+    auth.verify(service, issued.id, email, issued.answer, Some(kept))
   challenge.subject(evidence) |> should.equal(Account(7))
+  stop(runtime)
+}
+
+/// Runs a verification whose reply is lost, and returns the value to keep.
+fn lose(
+  backing: store.Store(a),
+  rules: challenge.Config,
+  id: String,
+  answer: String,
+  kept: Option(auth.Unanswered),
+) -> Option(auth.Unanswered) {
+  let losing =
+    store.Store(..backing, verify: fn(command) {
+      let _ = backing.verify(command)
+      Error(store.Unavailable)
+    })
+  let assert Error(auth.VerifyUnanswered(kept, store.Unavailable)) =
+    auth.verify(auth.new(losing, rules), id, email, answer, kept)
+  Some(kept)
+}
+
+/// The kept value gives no evidence by itself: the person types the right
+/// answer again.
+pub fn a_kept_value_gives_no_evidence_to_another_answer_test() {
+  let assert Ok(runtime) = start(1)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, 7, email, auth.MagicLink)
+  let kept = lose(runtime.store, rules, issued.id, issued.answer, None)
+  let ask = fn(answer, kept) {
+    auth.verify(service, issued.id, email, answer, kept)
+  }
+  ask("anything", kept) |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  ask("", kept) |> should.equal(Error(auth.Refused(store.WrongAnswer)))
+  let assert Ok(evidence) = ask(issued.answer, kept)
+  challenge.subject(evidence) |> should.equal(7)
+  // Without the kept value it is a new question, asked too late.
+  ask(issued.answer, None) |> should.equal(Error(auth.Refused(store.Consumed)))
+  stop(runtime)
+}
+
+pub fn the_right_answer_among_lost_wrong_ones_yields_evidence_test() {
+  let assert Ok(runtime) = start(1)
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(runtime.store, rules)
+  let assert Ok(issued) = auth.issue(service, 7, email, auth.MagicLink)
+  let kept =
+    ["typo", issued.answer, "typo", "other typo"]
+    |> list.fold(None, fn(kept, typed) {
+      lose(runtime.store, rules, issued.id, typed, kept)
+    })
+  let assert Ok(_) = auth.verify(service, issued.id, email, issued.answer, kept)
+  stop(runtime)
+}
+
+/// The store never sees these answers, so only the bound can lose the right
+/// one. The limit is two wrong answers, so the value holds three.
+pub fn a_kept_value_drops_the_answer_asked_longest_ago_test() {
+  let assert Ok(runtime) = start(1)
+  let backing = runtime.store
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let assert Ok(rules) = challenge.with_policy(rules, 60_000, 2, 1000)
+  let service = auth.new(backing, rules)
+  let away =
+    auth.new(
+      store.Store(..backing, verify: fn(_) { Error(store.Unavailable) }),
+      rules,
+    )
+  let assert Ok(issued) = auth.issue(service, 7, email, auth.MagicLink)
+  let type_away = fn(answers, kept) {
+    use kept, typed <- list.fold(answers, kept)
+    let assert Error(auth.VerifyUnanswered(kept, _)) =
+      auth.verify(away, issued.id, email, typed, kept)
+    Some(kept)
+  }
+  let kept = lose(backing, rules, issued.id, issued.answer, None)
+  let ask = auth.verify(service, issued.id, email, issued.answer, _)
+  let assert Ok(_) = ask(type_away(["a", "b"], kept))
+  // An answer asked again is the last one asked.
+  let assert Ok(_) = ask(type_away(["a", "b", issued.answer, "c", "d"], kept))
+  ask(type_away(["a", "b", "c"], kept))
+  |> should.equal(Error(auth.Refused(store.Consumed)))
+  stop(runtime)
+}
+
+/// The kept identity belongs to one answer to one challenge for one
+/// destination, so with any other the store sees a new command.
+pub fn a_kept_value_is_not_used_for_another_challenge_or_destination_test() {
+  let assert Ok(runtime) = start(2)
+  let backing = runtime.store
+  let sent = process.new_subject()
+  let observed =
+    store.Store(..backing, verify: fn(command: store.Verify) {
+      process.send(sent, command.command)
+      backing.verify(command)
+    })
+  let assert Ok(rules) = challenge.new("app", "login", key)
+  let service = auth.new(observed, rules)
+  let assert Ok(one) = auth.issue(service, 1, email, auth.MagicLink)
+  let assert Ok(other) = auth.issue(service, 2, email, auth.MagicLink)
+  let kept = lose(observed, rules, one.id, one.answer, None)
+  let assert Ok(first) = process.receive(sent, 0)
+  let ask = fn(id, destination) {
+    let reply = auth.verify(service, id, destination, one.answer, kept)
+    let assert Ok(identity) = process.receive(sent, 0)
+    #(reply, identity == first)
+  }
+  ask(other.id, email)
+  |> should.equal(#(Error(auth.Refused(store.WrongAnswer)), False))
+  ask(one.id, "other@example.com")
+  |> should.equal(#(Error(auth.Refused(store.BindingMismatch)), False))
+  let assert #(Ok(_), True) = ask(one.id, email)
   stop(runtime)
 }
 
@@ -214,11 +327,11 @@ pub fn a_stored_identifier_is_never_replaced_test() {
   let assert Ok(rules) = challenge.new("app", "login", key)
   let service = auth.new(observed, rules)
   let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
-  let attempt = fn() { auth.attempt(service, issued.id, email, issued.answer) }
-  let assert Ok(_) = auth.verify(service, attempt())
+  let ask = fn() { auth.verify(service, issued.id, email, issued.answer, None) }
+  let assert Ok(_) = ask()
   let assert Ok(command) = process.receive(sent, 0)
   backing.issue(command) |> should.equal(Error(store.IncompatibleData))
-  auth.verify(service, attempt())
+  ask()
   |> should.equal(Error(auth.Refused(store.Consumed)))
   stop(runtime)
 }
@@ -230,10 +343,9 @@ pub fn revoke_and_new_issue_are_independent_test() {
   let assert Ok(first) = auth.issue(service, Account(1), email, auth.MagicLink)
   let assert Ok(second) = auth.issue(service, Account(1), email, auth.MagicLink)
   auth.revoke(service, first.id) |> should.equal(Ok(Nil))
-  auth.verify(service, auth.attempt(service, first.id, email, first.answer))
+  auth.verify(service, first.id, email, first.answer, None)
   |> should.equal(Error(auth.Refused(store.Revoked)))
-  let assert Ok(_) =
-    auth.verify(service, auth.attempt(service, second.id, email, second.answer))
+  let assert Ok(_) = auth.verify(service, second.id, email, second.answer, None)
   stop(runtime)
 }
 
@@ -243,45 +355,26 @@ pub fn another_purpose_cannot_verify_test() {
   let assert Ok(reset) = challenge.new("app", "reset", key)
   let assert Ok(issued) =
     auth.issue(auth.new(runtime.store, login), 1, email, auth.MagicLink)
-  let login = auth.new(runtime.store, login)
   let reset = auth.new(runtime.store, reset)
-  auth.verify(reset, auth.attempt(reset, issued.id, email, issued.answer))
+  auth.verify(reset, issued.id, email, issued.answer, None)
   |> should.equal(Error(auth.Refused(store.BindingMismatch)))
-  // An attempt made for one purpose and judged for another gives no evidence.
-  auth.verify(reset, auth.attempt(login, issued.id, email, issued.answer))
+  // A value kept under one purpose gives nothing under another.
+  let kept = lose(runtime.store, login, issued.id, issued.answer, None)
+  auth.verify(reset, issued.id, email, issued.answer, kept)
   |> should.equal(Error(auth.Refused(store.BindingMismatch)))
-  auth.verify(login, auth.attempt(reset, issued.id, email, issued.answer))
-  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
   stop(runtime)
 }
 
-/// The verifier is made with the attempt, so the key that made it decides.
-pub fn an_attempt_keeps_the_key_it_was_made_with_test() {
-  let assert Ok(runtime) = start(1)
-  let assert Ok(rules) = challenge.new("app", "login", key)
-  let assert Ok(rotated) =
-    challenge.new("app", "login", <<"another key of at least 32 bytes":utf8>>)
-  let service = auth.new(runtime.store, rules)
-  let rotated = auth.new(runtime.store, rotated)
-  let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
-  let attempt = auth.attempt(_, issued.id, email, issued.answer)
-  auth.verify(rotated, attempt(rotated))
-  |> should.equal(Error(auth.Refused(store.WrongAnswer)))
-  let assert Ok(_) = auth.verify(rotated, attempt(service))
-  stop(runtime)
-}
-
-/// The error carries the attempt, and an application may print either. Neither
-/// the printed form nor the whole term contains the answer.
-pub fn an_unanswered_attempt_does_not_hold_the_answer_test() {
+/// An application may print the error or the kept value. Neither the printed
+/// form nor the whole term contains the answer.
+pub fn an_unanswered_value_does_not_hold_the_answer_test() {
   let assert Ok(runtime) = start(1)
   let silent =
     store.Store(..runtime.store, verify: fn(_) { Error(store.Unavailable) })
   let assert Ok(rules) = challenge.new("app", "login", key)
   let service = auth.new(silent, rules)
   let answer = "secret-answer"
-  let result =
-    auth.verify(service, auth.attempt(service, absent_id, email, answer))
+  let result = auth.verify(service, absent_id, email, answer, None)
   let assert Error(auth.VerifyUnanswered(_, _)) = result
   string.contains(string.inspect(result), answer) |> should.be_false
   term_holds(result, answer) |> should.be_false
@@ -315,7 +408,7 @@ pub fn lost_revocation_recovers_test() {
   let id = issued.id
   let assert Error(auth.RevokeUnanswered(_)) = auth.revoke(service, id)
   auth.revoke(service, id) |> should.equal(Ok(Nil))
-  auth.verify(service, auth.attempt(service, id, email, issued.answer))
+  auth.verify(service, id, email, issued.answer, None)
   |> should.equal(Error(auth.Refused(store.Revoked)))
   stop(runtime)
 }
@@ -345,10 +438,10 @@ pub fn observed_expiry_cannot_be_reversed_by_clock_rollback_test() {
   let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
   clock_set(clock, 1010)
-  auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
+  auth.verify(service, issued.id, email, issued.answer, None)
   |> should.equal(Error(auth.Refused(store.Expired)))
   clock_set(clock, 1000)
-  auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
+  auth.verify(service, issued.id, email, issued.answer, None)
   |> should.equal(Error(auth.Refused(store.Expired)))
   stop(runtime)
 }
@@ -364,18 +457,17 @@ pub fn observed_time_expires_every_challenge_after_clock_rollback_test() {
   let assert Ok(unasked) = auth.issue(service, 1, email, auth.MagicLink)
   let assert Ok(asked) = auth.issue(service, 2, email, auth.MagicLink)
   clock_set(clock, 1015)
-  auth.verify(service, auth.attempt(service, asked.id, email, asked.answer))
+  auth.verify(service, asked.id, email, asked.answer, None)
   |> should.equal(Error(auth.Refused(store.Expired)))
   clock_set(clock, 1005)
-  auth.verify(service, auth.attempt(service, unasked.id, email, unasked.answer))
+  auth.verify(service, unasked.id, email, unasked.answer, None)
   |> should.equal(Error(auth.Refused(store.Expired)))
   let assert Ok(new) = auth.issue(service, 3, email, auth.MagicLink)
-  let assert Ok(_) =
-    auth.verify(service, auth.attempt(service, new.id, email, new.answer))
+  let assert Ok(_) = auth.verify(service, new.id, email, new.answer, None)
   stop(runtime)
 }
 
-pub fn a_malformed_attempt_is_refused_and_costs_no_guess_test() {
+pub fn a_malformed_answer_is_refused_and_costs_no_guess_test() {
   let assert Ok(runtime) = start(1)
   let assert Ok(rules) = challenge.new("app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 1000, 1, 1000)
@@ -383,71 +475,41 @@ pub fn a_malformed_attempt_is_refused_and_costs_no_guess_test() {
   let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
   let malformed = Error(auth.Refused(store.Malformed))
   let long = string.repeat("a", 129)
-  auth.verify(service, auth.attempt(service, issued.id, email, long))
+  auth.verify(service, issued.id, email, long, None)
   |> should.equal(malformed)
-  auth.verify(service, auth.attempt(service, issued.id, "", issued.answer))
+  auth.verify(service, issued.id, "", issued.answer, None)
   |> should.equal(malformed)
-  auth.verify(service, auth.attempt(service, "short", email, issued.answer))
+  auth.verify(service, "short", email, issued.answer, None)
   |> should.equal(malformed)
   // One guess is allowed, so any that counted would refuse this.
-  let assert Ok(_) =
-    auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
+  let assert Ok(_) = auth.verify(service, issued.id, email, issued.answer, None)
   stop(runtime)
 }
 
-/// How an application judges a submission while an earlier one has no answer:
-/// it asks the earlier attempt first, and judges the new answer only when the
-/// earlier one was wrong.
-fn submit(
-  service: auth.Service(a),
-  unanswered: Option(auth.Attempt),
-  new: auth.Attempt,
-) -> Result(challenge.Verified(a), auth.VerifyError) {
-  case unanswered {
-    None -> auth.verify(service, new)
-    Some(earlier) ->
-      case auth.verify(service, earlier) {
-        Error(auth.Refused(store.WrongAnswer)) -> auth.verify(service, new)
-        settled -> settled
-      }
-  }
-}
-
-pub fn a_mistyped_code_in_an_outage_does_not_refuse_the_next_one_test() {
-  let assert Ok(runtime) = start(2)
+/// After a lost reply the evidence can be asked for again, so the limit must
+/// hold for a used challenge too. The memory store saves each count.
+pub fn guesses_at_a_used_challenge_are_limited_test() {
+  let assert Ok(runtime) = start(1)
   let assert Ok(rules) = challenge.new("app", "login", key)
-  let backing = runtime.store
-  let outage =
-    store.Store(..backing, verify: fn(_) { Error(store.Unavailable) })
-  let service = auth.new(backing, rules)
+  let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
-  let typed = auth.attempt(service, issued.id, email, _)
-  let assert Error(auth.VerifyUnanswered(mistyped, store.Unavailable)) =
-    submit(auth.new(outage, rules), None, typed("mistyped"))
-  let assert Ok(_) = submit(service, Some(mistyped), typed(issued.answer))
-  // When the unanswered one was right, its evidence answers the next too.
-  let assert Ok(issued) = auth.issue(service, 2, email, auth.MagicLink)
-  let typed = auth.attempt(service, issued.id, email, _)
-  let lossy = store.Store(..backing, verify: lose_first(backing.verify))
-  let assert Error(auth.VerifyUnanswered(right, store.Unavailable)) =
-    submit(auth.new(lossy, rules), None, typed(issued.answer))
-  let assert Ok(evidence) = submit(service, Some(right), typed(issued.answer))
-  challenge.subject(evidence) |> should.equal(2)
+  let kept = lose(runtime.store, rules, issued.id, issued.answer, None)
+  parallel(24, fn() { auth.verify(service, issued.id, email, "wrong", kept) })
+  |> list.count(fn(reply) { reply == Error(auth.Refused(store.WrongAnswer)) })
+  |> should.equal(5)
+  auth.verify(service, issued.id, email, issued.answer, kept)
+  |> should.equal(Error(auth.Refused(store.Exhausted)))
   stop(runtime)
 }
 
-pub fn wrong_attempt_receipt_survives_later_consumption_test() {
+pub fn a_wrong_answer_stays_wrong_after_a_later_consumption_test() {
   let assert Ok(runtime) = start(10)
-  let backing = runtime.store
-  let unreliable = store.Store(..backing, verify: lose_first(backing.verify))
   let assert Ok(rules) = challenge.new("app", "login", key)
-  let service = auth.new(unreliable, rules)
+  let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
-  let recovery = auth.attempt(service, issued.id, email, "wrong")
-  let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  let assert Ok(_) =
-    auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
-  auth.verify(service, recovery)
+  let kept = lose(runtime.store, rules, issued.id, "wrong", None)
+  let assert Ok(_) = auth.verify(service, issued.id, email, issued.answer, kept)
+  auth.verify(service, issued.id, email, "wrong", kept)
   |> should.equal(Error(auth.Refused(store.WrongAnswer)))
   stop(runtime)
 }
@@ -462,7 +524,7 @@ pub fn full_store_evicts_expired_unconsumed_challenges_test() {
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   auth.issue(service, Account(3), email, auth.MagicLink)
   |> should.equal(Error(auth.StoreFull))
-  // Both challenges are past validity and far inside receipt retention.
+  // Both challenges have expired, and are far inside their retention.
   clock_set(clock, 1010)
   let assert Ok(_) = auth.issue(service, Account(3), email, auth.MagicLink)
   let assert Ok(_) = auth.issue(service, Account(4), email, auth.MagicLink)
@@ -471,24 +533,22 @@ pub fn full_store_evicts_expired_unconsumed_challenges_test() {
   stop(runtime)
 }
 
-pub fn full_store_keeps_consumption_receipts_inside_retention_test() {
+pub fn full_store_keeps_a_used_challenge_until_it_expires_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
-  let backing = runtime.store
-  let unreliable = store.Store(..backing, verify: lose_first(backing.verify))
   let assert Ok(rules) = challenge.new("app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
-  let service = auth.new(unreliable, rules)
+  let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
-  let recovery = auth.attempt(service, issued.id, email, issued.answer)
-  let assert Error(auth.VerifyUnanswered(_, _)) = auth.verify(service, recovery)
-  clock_set(clock, 1029)
+  let kept = lose(runtime.store, rules, issued.id, issued.answer, None)
+  clock_set(clock, 1009)
   auth.issue(service, Account(2), email, auth.MagicLink)
   |> should.equal(Error(auth.StoreFull))
-  let assert Ok(verified) = auth.verify(service, recovery)
+  let assert Ok(verified) =
+    auth.verify(service, issued.id, email, issued.answer, kept)
   challenge.subject(verified) |> should.equal(Account(1))
-  // Retention has ended, so the receipt no longer holds its slot.
-  clock_set(clock, 1030)
+  // It gives no evidence once expired, so it no longer holds its slot.
+  clock_set(clock, 1010)
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   stop(runtime)
 }
@@ -505,13 +565,13 @@ pub fn the_store_removes_rows_past_retention_by_itself_test() {
   let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
   let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
-  let attempt = auth.attempt(service, issued.id, email, issued.answer)
-  let assert Ok(_) = auth.verify(service, attempt)
+  let ask = fn() { auth.verify(service, issued.id, email, issued.answer, None) }
+  let assert Ok(_) = ask()
   clock_set(clock, 1030)
   // No command runs here, so this sample opens the store's own removal, and
   // the next command waits for its end.
   await_sample(1030) |> should.equal(Ok(Nil))
-  auth.verify(service, attempt)
+  ask()
   |> should.equal(Error(auth.Refused(store.Missing)))
   stop(runtime)
 }
@@ -525,16 +585,17 @@ pub fn the_store_removes_batches_until_none_is_left_test() {
   let assert Ok(rules) = challenge.new("app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
   let service = auth.new(runtime.store, rules)
-  let attempts =
+  let challenges =
     list.repeat(Nil, 1001)
     |> list.map(fn(_) {
       let assert Ok(issued) =
         auth.issue(service, Account(1), email, auth.MagicLink)
-      auth.attempt(service, issued.id, email, issued.answer)
+      issued
     })
   let gone = fn() {
-    list.count(attempts, fn(attempt) {
-      auth.verify(service, attempt) == Error(auth.Refused(store.Missing))
+    list.count(challenges, fn(issued) {
+      auth.verify(service, issued.id, email, issued.answer, None)
+      == Error(auth.Refused(store.Missing))
     })
   }
   clock_set(clock, 1030)
@@ -555,62 +616,26 @@ fn wait_until(tries: Int, holds: fn() -> Bool) -> Bool {
   }
 }
 
-pub fn an_attempt_repeated_after_retention_is_refused_and_revives_nothing_test() {
+pub fn a_kept_value_is_refused_after_expiry_and_revives_nothing_test() {
   let clock = clock_new(1000)
   let assert Ok(runtime) = start_with_clock(1, fn() { clock_get(clock) })
   let assert Ok(rules) = challenge.new("app", "login", key)
   let assert Ok(rules) = challenge.with_policy(rules, 10, 2, 20)
   let service = auth.new(runtime.store, rules)
   let assert Ok(issued) = auth.issue(service, Account(1), email, auth.MagicLink)
-  let attempt = auth.attempt(service, issued.id, email, issued.answer)
-  let assert Ok(_) = auth.verify(service, attempt)
-  clock_set(clock, 1029)
-  let assert Ok(_) = auth.verify(service, attempt)
-  clock_set(clock, 1030)
-  auth.verify(service, attempt)
+  let kept = lose(runtime.store, rules, issued.id, issued.answer, None)
+  let ask = fn() { auth.verify(service, issued.id, email, issued.answer, kept) }
+  clock_set(clock, 1010)
+  ask()
   |> should.equal(Error(auth.Refused(store.Expired)))
   // The full store drops the row to admit another challenge.
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
-  auth.verify(service, attempt)
+  ask()
   |> should.equal(Error(auth.Refused(store.Missing)))
   // Also when its clock moves back.
   clock_set(clock, 1005)
-  auth.verify(service, attempt)
+  ask()
   |> should.equal(Error(auth.Refused(store.Missing)))
-  stop(runtime)
-}
-
-/// The attempt is made inside the call and kept nowhere, so only the result
-/// can give it back.
-pub fn an_unanswered_verify_returns_its_attempt_test() {
-  let assert Ok(runtime) = start(10)
-  let backing = runtime.store
-  let unreliable = store.Store(..backing, verify: lose_first(backing.verify))
-  let assert Ok(rules) = challenge.new("app", "login", key)
-  let service = auth.new(unreliable, rules)
-  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let assert Error(auth.VerifyUnanswered(asked, store.Unavailable)) =
-    auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
-  // The challenge is consumed, so a new attempt is too late.
-  auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
-  |> should.equal(Error(auth.Refused(store.Consumed)))
-  let assert Ok(evidence) = auth.verify(service, asked)
-  challenge.subject(evidence) |> should.equal(Account(7))
-  stop(runtime)
-}
-
-/// Evidence asked for twice names one consumption, on which an application
-/// builds one session.
-pub fn repeated_evidence_has_one_verification_id_test() {
-  let assert Ok(runtime) = start(10)
-  let assert Ok(rules) = challenge.new("app", "login", key)
-  let service = auth.new(runtime.store, rules)
-  let assert Ok(issued) = auth.issue(service, Account(7), email, auth.MagicLink)
-  let attempt = auth.attempt(service, issued.id, email, issued.answer)
-  let assert Ok(first) = auth.verify(service, attempt)
-  let assert Ok(again) = auth.verify(service, attempt)
-  challenge.verification_id(again)
-  |> should.equal(challenge.verification_id(first))
   stop(runtime)
 }
 
@@ -637,7 +662,7 @@ pub fn failed_store_restarts_empty_under_its_name_test() {
   let assert Ok(restarted) = await_restart(runtime.name, failed)
   { restarted != failed } |> should.be_true
   // The same store value reaches the replacement, which holds no rows.
-  auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
+  auth.verify(service, issued.id, email, issued.answer, None)
   |> should.equal(Error(auth.Refused(store.Missing)))
   let assert Ok(_) = auth.issue(service, Account(2), email, auth.MagicLink)
   stop(runtime)
@@ -772,6 +797,7 @@ fn verify_command(command: String, verifier: String) -> store.Verify {
 /// row answers a wrong verifier as a wrong answer and records nothing.
 pub fn settled_challenge_hides_its_state_from_a_wrong_answer_test() {
   let rows = [
+    #(settled_row(store.Withdrawn, 1010), 1009),
     #(settled_row(store.Spent("first", 1001), 1010), 1500),
     #(settled_row(store.Spent("first", 1001), 1010), 2000),
     #(settled_row(store.TimedOut, 1010), 1500),
@@ -791,11 +817,11 @@ pub fn settled_challenge_hides_its_state_from_a_wrong_answer_test() {
 pub fn settled_challenge_discloses_its_state_to_the_right_answer_test() {
   let spent = settled_row(store.Spent("first", 1001), 1010)
   let right = fn(command) { verify_command(command, "right-verifier") }
-  store.verify_row(spent, right("first"), 1500)
+  store.verify_row(spent, right("first"), 1009)
   |> should.equal(#(spent, Ok(store.Receipt(spent, 1001))))
-  store.verify_row(spent, right("second"), 1500)
+  store.verify_row(spent, right("second"), 1009)
   |> should.equal(#(spent, Error(store.Consumed)))
-  store.verify_row(spent, right("first"), 2000)
+  store.verify_row(spent, right("first"), 1010)
   |> should.equal(#(
     store.Row(..spent, status: store.TimedOut),
     Error(store.Expired),
@@ -823,7 +849,6 @@ pub fn issue_works_again_after_a_lost_reply_test() {
   auth.issue(service, 1, email, auth.MagicLink)
   |> should.equal(Error(auth.IssueUnanswered(store.Unavailable)))
   let assert Ok(issued) = auth.issue(service, 1, email, auth.MagicLink)
-  let assert Ok(_) =
-    auth.verify(service, auth.attempt(service, issued.id, email, issued.answer))
+  let assert Ok(_) = auth.verify(service, issued.id, email, issued.answer, None)
   stop(runtime)
 }
