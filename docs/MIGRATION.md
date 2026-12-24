@@ -58,11 +58,11 @@ let sender: Result(delivery.Sender, smtp.ConfigError) = case local {
 }
 ```
 
-## 3. Verification takes the kept value
+## 3. Verification takes the browser's value
 
 Affects every caller of `passwordless.verify`, callers that handle unknown or failed outcomes, callers that read `issued.challenge`, and custom stores.
 
-**What changed.** `verify` takes one more argument. When the store gives no answer, `verify` returns `VerifyUnanswered` with a value to keep, and the application passes that value when the person answers again. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
+**What changed.** `verify` takes one more argument: the random value that the application keeps in the browser's sign-in cookie. When the store gives no answer, `verify` returns `VerifyUnanswered`, and the person types the answer again in the same browser. `recover_issue`, `recover_verify`, and `recover_revoke` and their handles are gone.
 
 **Why.** A verification could consume the challenge and lose its reply. If the store was then unavailable during `recover_verify`, the answer was `VerifyFailed`, which read as "nothing was written", and the next `verify` refused the right answer as already used. `IssueUnknown` also held the login code, so printing it showed the code.
 
@@ -80,18 +80,19 @@ case passwordless.verify(auth, challenge.id(issued.challenge), email, answer) {
 **After.**
 
 ```gleam
-case passwordless.verify(auth, id, email, typed, pending.unanswered) {
+case passwordless.verify(auth, id, email, typed, browser) {
   Ok(evidence) -> sign_in(evidence)
   Error(passwordless.Refused(reason)) -> refuse(reason)
-  Error(passwordless.VerifyUnanswered(unanswered, _)) -> keep(unanswered)
+  Error(passwordless.VerifyUnanswered(_)) -> ask_for_the_code_again()
 }
 ```
 
-- **`pending.unanswered` is an `Option(passwordless.Unanswered)`**, and `None` at first. Replace it only when `verify` gives a new value, and keep it after every other result, `WrongAnswer` too.
-- **Ask for the answer again after `VerifyUnanswered`.** The kept value gives no evidence by itself. With it, the same answer is the same question and returns its evidence, and another answer is judged as a new one. A page that posts without the answer after an outage must now send it.
-- **Keep the value with the pending sign-in of the browser**, such as behind that browser's random cookie. A second browser that types the right answer with it gets the evidence of the first one's verification.
-- **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer returns the same evidence until then. A record that goes with the session, for example at sign-out, lets it start another.
-- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess.
+- **`browser` is a random value that only this browser has.** Pass the one that your sign-in cookie already holds. If there is none, make one with `challenge.random_token` before the first answer. Keep it while the challenge lasts, also when the page is opened again.
+- **Never pass a value that several people share**, such as a constant or an application's identifier. One link could then sign in twice, though never without the right answer. The library cannot detect that. It refuses a value shorter than 22 bytes as `Malformed`, and that uses no guess.
+- **Ask for the answer again after `VerifyUnanswered`.** The same browser with the same answer asks the same question and gets its evidence. Another answer is judged as a new one. A page that posts without the answer after an outage must now send it.
+- **Another browser that sends the right answer to a used challenge is refused** as `Consumed`. So is the same person after the cookie is lost.
+- **Start one session for each `challenge.verification_id`**, and record that identity until the challenge expires. The same answer from the same browser returns the same evidence until then, also when no reply was lost. A record that goes with the session, for example at sign-out, lets it start another.
+- "Nothing was written" is no longer reported, because the library cannot know it. A wrong code typed during an outage can use up a guess. The same code typed again in the same browser uses no other one.
 - **A wrong answer to a used challenge uses up a guess**, until the challenge expires. In 0.4 it did not. Once none is left, every answer is refused as `Exhausted`, and the person requests a new code. A custom store that applies `store.verify_row` needs no change for this.
 - **Evidence ends when the challenge expires**, ten minutes after issue by default. In 0.4 it could be asked for until retention ended. After expiry the right answer to a used challenge is refused as `Expired`, as for an unused one.
 - After an unanswered `issue` or `revoke`, call it again.
@@ -101,7 +102,7 @@ case passwordless.verify(auth, id, email, typed, pending.unanswered) {
 | --------------------------------------------------------- | ---------------------------------------------------------------- |
 | `Issued(a)`, `issued.challenge`                           | `Issued`, `issued.id`, `issued.expires_at`                       |
 | `VerifyError(a)`, `IssueError(a)`, `RevokeError(a)`       | `VerifyError`, `IssueError`, `RevokeError`                       |
-| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(unanswered, fault)`                            |
+| `VerifyFailed(fault)`, `VerifyUnknown(recovery)`          | `VerifyUnanswered(fault)`                                        |
 | `IssueFailed(store.Capacity)`                             | `StoreFull`                                                      |
 | `IssueFailed(fault)`, `IssueUnknown(recovery)`            | `IssueUnanswered(fault)`                                         |
 | `InvalidIssue(challenge.InvalidDestination)`              | `InvalidDestination`                                             |
