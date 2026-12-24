@@ -13,6 +13,11 @@ import gleam/result
 import gleam/string
 import pog
 
+/// How the application's subject is written to a row and read back.
+///
+/// `decode` answers `Error(Nil)` for a text it cannot read, and the store then
+/// answers `IncompatibleData`. Neither function may panic: a panic looks like
+/// a database that does not answer, `Unavailable`.
 pub type Codec(a) {
   Codec(encode: fn(a) -> String, decode: fn(String) -> Result(a, Nil))
 }
