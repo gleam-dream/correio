@@ -36,6 +36,8 @@ type Flaw {
   RevokesWithoutTheLock
   MisdatesReceipts
   RedatesRepeats
+  RepeatsAfterExpiry
+  StopsItsClock
   OverwritesWithdrawn
   KeepsTheLastWrongCommand
   HidesThatItExpired
@@ -56,6 +58,8 @@ pub fn the_check_finds_each_broken_rule_test() {
     #(JudgesInSeconds, contract.RefusesAfterExpiry),
     #(JudgesWithoutTime, contract.RefusesAfterExpiry),
     #(KeepsTheLastWrongCommand, contract.KeepsCommandIdentities),
+    #(StopsItsClock, contract.KeepsCommandIdentities),
+    #(StopsItsClock, contract.RefusesAfterExpiry),
   ])
   assert list.contains(contract.broken_rules(custom(flaw), "7"), rule)
 }
@@ -68,6 +72,7 @@ pub fn the_check_finds_a_flaw_that_only_one_rule_shows_test() {
     #(RevokesWithoutTheLock, contract.SerializesCommands),
     #(MisdatesReceipts, contract.ReturnsTheRightReceipt),
     #(RedatesRepeats, contract.KeepsCommandIdentities),
+    #(RepeatsAfterExpiry, contract.RefusesAfterExpiry),
     #(OverwritesWithdrawn, contract.NeverReplacesAnIdentifier),
     #(HidesThatItExpired, contract.RefusesAfterExpiry),
     #(RevokesInSeconds, contract.RefusesAfterExpiry),
@@ -115,6 +120,13 @@ fn custom(flaw: Flaw) -> store.Store(String) {
     }
     let #(next, reply) = store.verify_row(row, command, time)
     case flaw {
+      RepeatsAfterExpiry ->
+        case row.status, list.length(row.failed_commands) {
+          store.Spent(id, at), failed
+            if id == command.command && failed < row.terms.max_attempts
+          -> #(row, Ok(store.Receipt(row.terms, at)))
+          _, _ -> #(next, reply)
+        }
       ForgetsCommands -> #(forget(next), reply)
       // Stores the attempts that remain, and reads the limit from both.
       KeepsTheLastWrongCommand -> {
@@ -150,8 +162,14 @@ fn custom(flaw: Flaw) -> store.Store(String) {
       _ -> #(next, reply)
     }
   }
+  let started_at = now()
   store.Store(
-    now: fn() { Ok(now()) },
+    now: fn() {
+      case flaw {
+        StopsItsClock -> Ok(started_at)
+        _ -> Ok(now())
+      }
+    },
     issue: fn(terms) {
       run(fn(rows) {
         let kept = case dict.get(rows, terms.id), flaw {

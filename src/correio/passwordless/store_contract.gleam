@@ -62,15 +62,26 @@ const destination = "person@example.com"
 
 const answer = "right"
 
+/// Challenges that expire while the other rules are checked: one that
+/// `consuming` consumed, and two unused ones.
+type Expiring(a) {
+  Expiring(
+    used: store.Terms(a),
+    consuming: store.Verify,
+    unused: store.Terms(a),
+    unasked: store.Terms(a),
+  )
+}
+
 /// The rules that `store` broke, or did not show because it answered a fault.
 pub fn broken_rules(store: Store(a), subject: a) -> List(Rule) {
-  // Issued first, so that they expire while the other rules are checked.
   let expiring = {
     use used <- result.try(issued(store, rules(1000), subject))
-    use _ <- result.try(store.verify(asking(rules(1000), used, answer)))
+    let consuming = asking(rules(1000), used, answer)
+    use _ <- result.try(store.verify(consuming))
     use unused <- result.try(issued(store, rules(1000), subject))
     use unasked <- result.map(issued(store, rules(1000), subject))
-    #(used, unused, unasked)
+    Expiring(used:, consuming:, unused:, unasked:)
   }
   [
     #(SavesBeforeItAnswers, saves_before_it_answers),
@@ -235,16 +246,16 @@ fn at_once(
 
 fn refuses_after_expiry(
   store: Store(a),
-  expiring: #(store.Terms(a), store.Terms(a), store.Terms(a)),
+  expiring: Expiring(a),
 ) -> Result(Bool, store.Fault) {
-  let #(used, unused, unasked) = expiring
+  let Expiring(used:, consuming:, unused:, unasked:) = expiring
   let rules = rules(1000)
   use _ <- result.try(wait_until(store, unasked.expires_at, 120))
-  use asked <- result.try(
-    list.try_map([used, unused], fn(terms) {
-      store.verify(asking(rules, terms, answer))
-    }),
-  )
+  // The consuming command comes first: the next one can change the row.
+  use asked <- result.try(list.try_map(
+    [consuming, asking(rules, used, answer), asking(rules, unused, answer)],
+    store.verify,
+  ))
   use revoked <- result.map(
     list.try_map([used, unasked], fn(terms) {
       store.revoke(challenge.revoke_command(rules, terms.id))
@@ -260,16 +271,18 @@ fn refuses_after_expiry(
   })
 }
 
-/// Waits for the store's own time, and at most as long as a challenge lasts: a
-/// store whose `now` is not in milliseconds would never reach it.
+/// Waits for the store's own time, for `tries` times 10 ms. A store whose clock
+/// stands still, or is not in milliseconds, does not reach it: that shows
+/// nothing about the rule, so it is a fault.
 fn wait_until(
   store: Store(a),
   time: Int,
   tries: Int,
 ) -> Result(Nil, store.Fault) {
   use now <- result.try(store.now())
-  case now >= time || tries == 0 {
+  case now >= time {
     True -> Ok(Nil)
+    False if tries <= 0 -> Error(store.Unavailable)
     False -> {
       process.sleep(10)
       wait_until(store, time, tries - 1)
@@ -321,7 +334,7 @@ fn keeps_command_identities(
   use first <- result.try(store.verify(right))
   // At a later time, so a repeat that is dated again differs.
   use now <- result.try(store.now())
-  use _ <- result.try(wait_until(store, now + 1, 10))
+  use _ <- result.try(wait_until(store, now + 1, 120))
   use again <- result.try(store.verify(right))
   use wrong_late <- result.map(store.verify(wrong))
   let refused = Error(store.WrongAnswer)
