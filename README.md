@@ -1,11 +1,12 @@
 # Correio
 
-> **Version 0.4.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md) before upgrading from 0.3.
+> **Version 0.5.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md) before upgrading from 0.4.
 >
-> - `message.new` takes the message's `id` and `at` from the caller, and rendering is a pure function of the message.
-> - `delivery.Receipt.message_id` is a `String`: the message's own `Message-ID`, from every transport.
-> - The passwordless service is a layer over the new pure `correio/challenge` module, which holds its configuration, challenge, evidence, and errors.
-> - The adapters at 0.2.1 require Correio 0.3 or earlier. `correio_postmark` 0.3.0, `correio_mailbox` 0.3.0, and `correio_postgres` 0.2.2 accept Correio 0.4; an application that installs one raises its `ref` to that tag in the same change.
+> - `passwordless.verify` takes the browser's own value, and `recover_issue`, `recover_verify` and `recover_revoke` are removed.
+> - An SMTP configuration carries its transport in its type.
+> - A stored row holds the issued terms apart from the progress, and the length of an email code is a closed type.
+> - `store.Store` has no `cleanup`. `correio_postgres.cleanup` removes the old rows in one call.
+> - The earlier adapter releases require Correio below 0.5. `correio_postmark` 0.3.1, `correio_mailbox` 0.3.1, and `correio_postgres` 0.3.0 accept Correio 0.5; an application that installs one raises its `ref` to that tag in the same change.
 
 [![CI](https://github.com/gleam-dream/correio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/correio/actions/workflows/ci.yml)
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
