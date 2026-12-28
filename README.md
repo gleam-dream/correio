@@ -6,7 +6,7 @@
 > - An SMTP configuration carries its transport in its type.
 > - A stored row holds the issued terms apart from the progress, and the length of an email code is a closed type.
 > - `store.Store` has no `cleanup`. `correio_postgres.cleanup` removes the old rows in one call.
-> - The earlier adapter releases require Correio below 0.5. `correio_postmark` 0.3.1, `correio_mailbox` 0.3.1, and `correio_postgres` 0.3.0 accept Correio 0.5; an application that installs one raises its `ref` to that tag in the same change.
+> - The earlier adapter releases require Correio below 0.5. The ones for Correio 0.5 are `correio_postmark-v0.3.1`, `correio_mailbox-v0.3.1`, and `correio_postgres-v0.3.0`. Their tags are created after this version is on Hex, because each adapter requires it. An application that installs one raises its `ref` to that tag in the same change.
 
 [![CI](https://github.com/gleam-dream/correio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/correio/actions/workflows/ci.yml)
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
