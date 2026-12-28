@@ -7,7 +7,7 @@
 # You should check this file into your source control repository.
 
 packages = [
-  { name = "correio", version = "0.4.0", build_tools = ["gleam"], requirements = ["gen_smtp", "gleam_erlang", "gleam_otp", "gleam_stdlib", "gleam_time"], otp_app = "correio", source = "hex", outer_checksum = "0B4C00AD63B1B6A7DCBA03E950971FBACAED196E9668AAE6D0D3162F7D14949B" },
+  { name = "correio", version = "0.5.0", build_tools = ["gleam"], requirements = ["gen_smtp", "gleam_erlang", "gleam_otp", "gleam_stdlib", "gleam_time"], source = "local", path = "../.." },
   { name = "cowlib", version = "2.21.0", build_tools = ["make", "rebar3"], requirements = [], otp_app = "cowlib", source = "hex", outer_checksum = "0960248773762A5319B3C17285028BC76F54F58EF0F9451367401BDF67B46274" },
   { name = "file_streams", version = "1.7.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "file_streams", source = "hex", outer_checksum = "62757932B5FAC14FC9D0EE69BC4694DC6EA9F0FE6E198F695711C4FCAC1F7A26" },
   { name = "filepath", version = "1.1.2", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "filepath", source = "hex", outer_checksum = "B06A9AF0BF10E51401D64B98E4B627F1D2E48C154967DA7AF4D0914780A6D40A" },
@@ -30,7 +30,7 @@ packages = [
 ]
 
 [requirements]
-correio = { version = ">= 0.4.0 and < 0.5.0" }
+correio = { path = "../.." }
 gleam_http = { version = ">= 4.4.0 and < 5.0.0" }
 gleam_json = { version = ">= 3.1.0 and < 4.0.0" }
 gleam_stdlib = { version = ">= 0.70.0 and < 2.0.0" }
