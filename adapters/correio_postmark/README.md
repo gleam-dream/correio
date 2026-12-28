@@ -4,7 +4,7 @@
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
 [![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
 
-> This adapter requires Correio 0.4; upgrading from Correio 0.3, see [section 4 of the migration guide](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md#4-the-adapters).
+> This adapter requires Correio 0.5. Upgrading from Correio 0.4? Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md).
 
 Sends one Correio message through Postmark's email endpoint. Acceptance rules, limits, and redaction rules are specified in the [delivery design](../../docs/design/design-layer.pdf).
 
@@ -16,9 +16,9 @@ Add Correio and HTTP Gun from Hex and the Postmark adapter from its Git subdirec
 
 ```toml
 [dependencies]
-correio = ">= 0.4.0 and < 0.5.0"
+correio = ">= 0.5.0 and < 0.6.0"
 http_gun = ">= 0.4.0 and < 0.6.0"
-correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.3.0", path = "adapters/correio_postmark" }
+correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postmark-v0.3.1", path = "adapters/correio_postmark" }
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.

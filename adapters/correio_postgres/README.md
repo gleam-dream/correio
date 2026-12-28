@@ -4,7 +4,7 @@
 [![correio on Hex](https://img.shields.io/hexpm/v/correio?label=Hex%3A%20correio)](https://hex.pm/packages/correio)
 [![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
 
-> This adapter accepts Correio 0.2 through 0.4; upgrading from Correio 0.3, see [section 4 of the migration guide](https://github.com/gleam-dream/correio/blob/v0.4.0/docs/MIGRATION.md#4-the-adapters).
+> This adapter requires Correio 0.5. Upgrading from Correio 0.4? Read the [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md). Its `cleanup` replaces the one of `store.Store`; see section 1.
 
 Atomic challenge storage through a caller-owned named Pog pool. Semantics, limits, and recovery rules are specified in the [passwordless design](../../docs/design/design-layer.pdf).
 
@@ -16,9 +16,9 @@ Add Correio and Pog from Hex and the PostgreSQL adapter from its Git subdirector
 
 ```toml
 [dependencies]
-correio = ">= 0.4.0 and < 0.5.0"
+correio = ">= 0.5.0 and < 0.6.0"
 pog = ">= 4.0.0 and < 5.0.0"
-correio_postgres = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postgres-v0.2.2", path = "adapters/correio_postgres" }
+correio_postgres = { git = "https://github.com/gleam-dream/correio.git", ref = "correio_postgres-v0.3.0", path = "adapters/correio_postgres" }
 ```
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.
