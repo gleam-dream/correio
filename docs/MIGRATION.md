@@ -1,3 +1,21 @@
+# Changes after Correio 0.5.0
+
+## The Postmark adapter needs HTTP Gun 0.6
+
+This change is not released yet. It affects applications that use `correio_postmark`.
+
+**What changed.** The adapter after 0.3.1 needs `http_gun >= 0.6.0 and < 0.7.0`. A body limit on the HTTP Gun client that you give to the adapter now applies when it is smaller than `postmark.response_limit`. The adapter used to replace it.
+
+**What to do.** Move your own `http_gun` requirement to the same range, and follow the [HTTP Gun changelog](https://github.com/gleam-dream/http_gun/blob/main/CHANGELOG.md) where you call `http_gun.with_body_limit`. If you give the adapter a client with a body limit, set the limit with `postmark.response_limit` instead. A message that Postmark accepted is reported as `OutcomeUnknown` when its reply passes the limit.
+
+```gleam
+// Before
+postmark.new(http_gun.with_body_limit(client, 1000, http_gun.Fail), token)
+
+// After
+postmark.new(client, token)
+```
+
 # Migrating from Correio 0.4 to 0.5
 
 Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).

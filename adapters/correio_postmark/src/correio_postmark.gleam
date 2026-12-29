@@ -106,6 +106,9 @@ pub fn deadline(
   }
 }
 
+/// The largest reply that is read, 65,536 bytes by default. Set it here and not
+/// with `http_gun.with_body_limit` on the client: a smaller limit there applies
+/// too, and an accepted message whose reply passes it is `OutcomeUnknown`.
 pub fn response_limit(
   config: Config,
   bytes: Int,
@@ -216,7 +219,7 @@ pub fn send(
             config.client
             |> http_gun.with_destination(policy)
             |> http_gun.with_timeout(duration.milliseconds(config.timeout_ms))
-            |> http_gun.with_body_limit(config.response_bytes, http_gun.Fail)
+            |> http_gun.with_body_limit(config.response_bytes)
           case http_gun.send(client, req) {
             Ok(reply) ->
               response(reply.response.status, reply.response.body, message)
