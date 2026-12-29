@@ -23,6 +23,8 @@ correio_postmark = { git = "https://github.com/gleam-dream/correio.git", ref = "
 
 Commit `gleam.toml` and `manifest.toml` to retain the resolved versions and Git commit.
 
+The next version of the adapter, which is not released, needs HTTP Gun 0.6. The [migration guide](https://github.com/gleam-dream/correio/blob/main/docs/MIGRATION.md#the-postmark-adapter-needs-http-gun-06) shows what changes.
+
 ## Use
 
 This excerpt sends a message to the test's scripted loopback peer at `port`, using a dummy token and its `mail()` fixture. Production uses the application's server token and the default Postmark endpoint.

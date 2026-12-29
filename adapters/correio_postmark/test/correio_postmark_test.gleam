@@ -307,6 +307,18 @@ pub fn oversized_responses_are_classified_by_status_test() {
   http_gun.stop(client)
 }
 
+/// The smaller limit applies, so the client's own cannot be raised here.
+pub fn a_body_limit_of_the_callers_client_applies_test() {
+  let #(port, peer) =
+    peer(Reply(200, "{\"ErrorCode\":0,\"MessageID\":\"provider-local-id\"}"))
+  let client = client()
+  configured(http_gun.with_body_limit(client, 10), port)
+  |> postmark.send(mail(), postmark.options())
+  |> should.equal(delivery.OutcomeUnknown)
+  let _ = report(peer)
+  http_gun.stop(client)
+}
+
 pub fn caller_destination_policy_remains_authoritative_test() {
   let assert Ok(client) = http_gun.start(config.default())
   postmark.send(configured(client, 1), mail(), postmark.options())
