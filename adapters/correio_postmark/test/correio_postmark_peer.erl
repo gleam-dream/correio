@@ -35,6 +35,7 @@ length_header(Head) ->
     end.
 respond(S,{reply,Status,Body}) ->
     gen_tcp:send(S,[<<"HTTP/1.1 ">>,integer_to_binary(Status),<<" Test\r\nContent-Type: application/json\r\nContent-Length: ">>,integer_to_binary(byte_size(Body)),<<"\r\nConnection: close\r\n\r\n">>,Body]),gen_tcp:close(S);
+respond(S,{reply_after,Milliseconds,Status,Body}) -> pause(Milliseconds),respond(S,{reply,Status,Body});
 respond(S,close_after_request) -> gen_tcp:close(S);
 respond(S,stall) -> gen_tcp:recv(S,0,3000),gen_tcp:close(S).
 report({Pid,Ref,L}) ->

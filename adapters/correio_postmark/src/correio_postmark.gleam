@@ -17,6 +17,7 @@ import gleam/result
 import gleam/string
 import gleam/time/duration
 import http_gun
+import http_gun/config as http_config
 import http_gun/destination
 import http_gun/error as http_error
 import http_gun/redaction as http_redaction
@@ -96,6 +97,9 @@ pub fn local_test(config: Config, port: Int) -> Result(Config, ConfigError) {
   }
 }
 
+/// How long one send may take, 10 seconds by default and at most 120. The idle
+/// timeout of the client does not shorten it: Postmark may be silent for the
+/// whole time. A deadline or a cancellation of the client still ends the send.
 pub fn deadline(
   config: Config,
   milliseconds: Int,
@@ -219,6 +223,9 @@ pub fn send(
             config.client
             |> http_gun.with_destination(policy)
             |> http_gun.with_timeout(duration.milliseconds(config.timeout_ms))
+            // The timeout above bounds a silent request too, so that the whole
+            // configured time can be used.
+            |> http_gun.with_idle_timeout(http_config.Infinity)
             |> http_gun.with_body_limit(config.response_bytes)
           case http_gun.send(client, req) {
             Ok(reply) ->
