@@ -16,6 +16,8 @@ postmark.new(http_gun.with_body_limit(client, 1000, http_gun.Fail), token)
 postmark.new(client, token)
 ```
 
+`postmark.deadline` now bounds the whole send. The idle timeout of your HTTP Gun client, 30 seconds by default, ended a send on which Postmark stayed silent for longer, also under a longer deadline. If you set a short idle timeout on the client to end such a send, set `postmark.deadline` instead.
+
 # Migrating from Correio 0.4 to 0.5
 
 Correio 0.5 is a breaking release of the core package and of `correio_postgres`. The PostgreSQL table does not change, so challenges issued before the upgrade still verify and no database migration is needed. An application that stores rows with its own codec has work to do (section 4).

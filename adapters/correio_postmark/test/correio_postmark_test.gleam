@@ -8,6 +8,7 @@ import gleam/list
 import gleam/option.{Some}
 import gleam/result
 import gleam/string
+import gleam/time/duration
 import gleam/time/timestamp
 import gleeunit
 import gleeunit/should
@@ -23,6 +24,7 @@ type Peer
 
 type Mode {
   Reply(Int, String)
+  ReplyAfter(milliseconds: Int, status: Int, body: String)
   CloseOnAccept
   CloseAfterRequest
   Stall
@@ -281,6 +283,26 @@ pub fn deadline_after_request_is_unknown_and_closes_body_test() {
   |> should.equal(delivery.OutcomeUnknown)
   { now_ms() - start < 2000 } |> should.be_true
   no_open_bodies(client, now_ms() + 1000) |> should.be_true
+  let _ = report(peer)
+  http_gun.stop(client)
+}
+
+/// The deadline of the adapter bounds the send, not the client's idle timeout.
+/// Postmark is silent for longer than that timeout, and its answer still counts.
+pub fn a_silent_provider_may_use_the_whole_deadline_test() -> Nil {
+  let #(port, peer) =
+    peer(ReplyAfter(
+      600,
+      200,
+      "{\"ErrorCode\":0,\"MessageID\":\"provider-local-id\"}",
+    ))
+  let client = client()
+  let impatient =
+    http_gun.with_idle_timeout(client, config.After(duration.milliseconds(100)))
+  let assert Ok(config) = configured(impatient, port) |> postmark.deadline(5000)
+  let assert delivery.Accepted(receipt) =
+    postmark.send(config, mail(), postmark.options())
+  assert receipt.provider_id == Some("provider-local-id")
   let _ = report(peer)
   http_gun.stop(client)
 }
